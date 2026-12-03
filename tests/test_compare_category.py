@@ -96,7 +96,7 @@ def test_comparison_finds_the_planted_effect(workspace):
     assert res["primary"] is res["rows"][0]
     assert set(res["baseline_two_way_by_seed"]) == {0, 1, 2}
     text = CC.format_result(res)
-    assert "category training is better" in text
+    assert "this run is better" in text
 
 
 def test_missing_scores_are_reported_clearly(workspace):
@@ -163,7 +163,7 @@ def test_image_metric_rows_respect_metric_direction():
     assert rows["ssim"]["higher_is_better"] and not rows["swav"]["higher_is_better"]
     text = CC.format_recon_result({"n_images": 50, "category_run": "c", "baseline_run": "b",
                                    "rows": list(rows.values()), "figure": "f.png"})
-    assert text.count("category better") == 2
+    assert text.count("this run better") == 2
 
 
 def test_image_metrics_can_be_computed_in_parts():
@@ -187,3 +187,48 @@ def test_metric_cache_round_trip_and_staleness(tmp_path):
     assert CC.load_metric_cache(tmp_path / "missing.npz", ids) == {}
     (tmp_path / "bad.npz").write_bytes(b"truncated")
     assert CC.load_metric_cache(tmp_path / "bad.npz", ids) == {}
+
+
+def test_any_earlier_run_can_be_the_baseline(workspace):
+    """A repeats group is compared with the 700-image run, not only with session 1."""
+    rng = np.random.default_rng(5)
+    other = "cat-animal-only-229-all-s0-of700g0"
+    cfg_g = cfg()
+    cfg_g.data_tag = other
+    cfg_g.train_set = {"kind": "category", "category": "animal", "rule": "only",
+                       "n_images": 229, "viewing": "all", "subset_of": 700}
+    scores = {int(i): 0.9 for i in TEST_IDS}
+    write_run(workspace, other, 0, scores, {int(i): 0.3 for i in TEST_IDS}, rng)
+    (workspace["data"] / f"subj01_{other}_selection.json").write_text(
+        json.dumps({"category_test_image_ids": CAT_IDS.tolist()}))
+    res = CC.run_comparison(workspace, cfg_g, baseline_tag=TAG, within=False)
+    assert res["baseline_run"] == f"subj01_{TAG}_lora_r16_seed0"
+    assert res["baseline_name"] == TAG and res["output_suffix"] == f"_vs_{TAG}"
+    assert TAG in CC.format_result(res)
+    assert CC.save_result(workspace, res).name == f"category_comparison_vs_{TAG}.json"
+
+
+def test_reconstruction_files_are_named_by_image_set():
+    from mindeye_lora.trainsets import TrainSetSpec
+
+    a = TrainSetSpec(n_images=700)
+    b = TrainSetSpec(n_images=229, viewing="all", subset_of=700, subset_index=1)
+    assert CC.image_set_name(a, None) == CC.image_set_name(b, None) == "animal-only-test"
+    assert CC.image_set_name(a, 24) == "animal-only-test-n24"
+    assert CC.output_suffix("1sess") == "" and CC.baseline_name("1sess") == "session-1"
+
+
+def test_figure_accepts_half_precision_images(tmp_path):
+    """Images are kept in float16 to save RAM; the figure must still draw them."""
+    pytest.importorskip("matplotlib")
+    from mindeye_lora.report import figure_qualitative
+
+    gt = np.random.default_rng(0).random((3, 3, 8, 8)).astype(np.float16)
+    out = figure_qualitative(gt, {"session-1": gt, "this run": gt}, tmp_path / "f.png", n=3)
+    assert out.exists() and out.stat().st_size > 0
+
+
+def test_recon_table_formats_without_a_figure():
+    text = CC.format_recon_result({"n_images": 3, "category_run": "c", "baseline_run": "b",
+                                   "rows": [], "figure": None})
+    assert "not drawn" in text

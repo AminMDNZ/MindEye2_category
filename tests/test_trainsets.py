@@ -187,3 +187,63 @@ def test_category_results_never_land_in_the_published_results_folder(tmp_path):
     tag = "cat-animal-only-700-first-s0"
     assert ws.paths["reports"] == tmp_path / "results" / tag / "reports"
     assert ws.paths["results"] == tmp_path / "results" / tag
+
+
+# -- repeats design: groups of the earlier run's images, all viewings ---------------------
+PARENT = TS.TrainSetSpec(category="animal", rule="only", n_images=10)
+
+
+def group(k, n=4):
+    return TS.TrainSetSpec(category="animal", rule="only", n_images=n, viewing="all",
+                           subset_of=10, subset_index=k)
+
+
+def test_groups_come_from_the_earlier_runs_images_and_never_overlap():
+    p, t = pool(), object_table()
+    parent_ids = set(TS.select_category_trials(p, t, PARENT)[0][:, 0].astype(int))
+    g0 = TS.select_category_trials(p, t, group(0))[1]["selected_image_ids"]
+    g1 = TS.select_category_trials(p, t, group(1))[1]["selected_image_ids"]
+    assert len(g0) == len(g1) == 4
+    assert set(g0) <= parent_ids and set(g1) <= parent_ids
+    assert not set(g0) & set(g1)
+    assert group(0).parent() == PARENT
+
+
+def test_all_viewings_gives_every_trial_of_every_image():
+    p = pool()
+    behav, info = TS.select_category_trials(p, object_table(), group(0))
+    assert behav.shape == (12, 17) and info["n_trials"] == 12
+    for img in info["selected_image_ids"]:
+        expected = sorted(p.global_trials[p.trials_of(img)].tolist())
+        got = sorted(behav[behav[:, 0] == img, 5].astype(int).tolist())
+        assert got == expected and len(got) == 3
+
+
+def test_group_selection_is_reproducible():
+    p, t = pool(), object_table()
+    a = TS.select_category_trials(p, t, group(1))[0]
+    b = TS.select_category_trials(p, t, group(1))[0]
+    assert np.array_equal(a, b)
+
+
+def test_tags_and_validation():
+    assert PARENT.tag == "cat-animal-only-10-first-s0"           # original names unchanged
+    assert group(1).tag == "cat-animal-only-4-all-s0-of10g1"
+    assert "all 3 viewings" in group(0).describe()
+    with pytest.raises(ValueError, match="disjoint groups fit"):
+        TS.TrainSetSpec.from_dict({"n_images": 4, "subset_of": 10, "subset_index": 2,
+                                   "viewing": "all"})
+    with pytest.raises(ValueError, match="needs subset_of"):
+        TS.TrainSetSpec.from_dict({"subset_index": 1})
+
+
+def test_real_repeats_configs_are_valid_and_disjoint_by_construction():
+    pytest.importorskip("torch")
+    from mindeye_lora.config import load_config
+
+    a = load_config("configs/category_animal_repeats_g0.yaml")
+    b = load_config("configs/category_animal_repeats_g1.yaml")
+    assert a.data_tag == "cat-animal-only-229-all-s0-of700g0"
+    assert b.data_tag == "cat-animal-only-229-all-s0-of700g1"
+    sa, sb = (TS.TrainSetSpec.from_dict(c.train_set) for c in (a, b))
+    assert sa.parent().tag == sb.parent().tag == "cat-animal-only-700-first-s0"

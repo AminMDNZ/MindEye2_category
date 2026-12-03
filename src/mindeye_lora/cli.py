@@ -217,6 +217,7 @@ def cmd_categories(args):
 
 def cmd_precompute(args):
     ws, cfg = _ws(args), _cfg(args)
+    _preflight(args, ws, cfg, "precompute")
     from .assets import load_asset_meta
     from .embeddings import embedding_stats, precompute_embeddings
 
@@ -261,6 +262,7 @@ def cmd_verify(args):
 
 def cmd_train(args):
     ws, cfg = _ws(args, mirror_data=True), _cfg(args)
+    _preflight(args, ws, cfg, "train")
     import torch
 
     from .train import train_arm
@@ -321,6 +323,7 @@ def cmd_train(args):
 def cmd_predict(args):
     """Run each trained model over the test set and cache its predicted embeddings."""
     ws, cfg = _ws(args), _cfg(args)
+    _preflight(args, ws, cfg, "predict")
     import torch
 
     from .assets import AssetPaths, load_asset_meta
@@ -508,9 +511,10 @@ def cmd_compare_category(args):
 
 def cmd_recon_category(args):
     """Decode the category's test images from both the category-trained and the
-    session-1 run (SDXL unCLIP, ~11 s/image on a T4, resumable), score them with the
+    session-1 run (SDXL unCLIP, ~30 s/image on a T4, resumable), score them with the
     paper's image metrics, compare pairwise and draw them side by side."""
     ws, cfg = _ws(args), _cfg(args)
+    _preflight(args, ws, cfg, "recon-category")
     from .compare_category import format_recon_result, recon_category
 
     res = recon_category(ws, cfg, baseline_tag=args.baseline_tag, arm=args.arm_name,
@@ -518,6 +522,38 @@ def cmd_recon_category(args):
                          device=_device(), force=args.force,
                          skip_clip_metric=args.skip_clip_metric)
     print(format_recon_result(res))
+
+
+def cmd_check(args):
+    """Check everything a stage needs before starting it (see checks.py)."""
+    ws, cfg = _ws(args), _cfg(args)
+    from .checks import format_checks, next_stage, run_checks
+
+    stage = args.stage or next_stage(ws, cfg)
+    if not args.stage:
+        print(f"next stage for {cfg.data_tag}: {stage}\n")
+    checks = run_checks(ws, cfg, stage, baseline_tag=args.baseline_tag,
+                        use_drive=not args.no_drive, skip_clip_metric=args.skip_clip_metric)
+    print(format_checks(checks, stage))
+    if any(c.status == "fail" for c in checks):
+        raise SystemExit(1)
+
+
+def _preflight(args, ws, cfg, stage: str) -> None:
+    """Stop a long stage before it starts if a check fails (unless --skip_check)."""
+    if getattr(args, "skip_check", False):
+        return
+    from .checks import require_ready
+
+    only_runs = None
+    if stage == "predict":
+        arms = _selected_arms(cfg, getattr(args, "arm", None))
+        seeds = [int(x) for x in (getattr(args, "seed", None) or cfg.seeds)]
+        only_runs = [cfg.run_name(a.name, sd) for sd in seeds for a in arms]
+    require_ready(ws, cfg, stage, baseline_tag=getattr(args, "baseline_tag", "1sess"),
+                  use_drive=not args.no_drive,
+                  skip_clip_metric=getattr(args, "skip_clip_metric", False),
+                  only_runs=only_runs)
 
 
 def cmd_compare(args):
@@ -860,13 +896,24 @@ def build_parser() -> argparse.ArgumentParser:
                      help="decode a fixed random subset instead of all category test images")
     rcc.add_argument("--num_steps", type=int, default=38)
     rcc.add_argument("--force", action="store_true")
+    rcc.add_argument("--skip_check", action="store_true", help="start without the checks")
     rcc.add_argument("--skip_clip_metric", action="store_true",
                      help="leave out the CLIP image metric (it loads the 2B-parameter bigG "
                           "tower); the other seven are still computed")
     rcc.set_defaults(func=cmd_recon_category)
 
+    ck = add("check", help="check everything a stage needs, before starting it")
+    ck.add_argument("--stage", default=None,
+                    choices=["assets", "precompute", "train", "predict", "evaluate",
+                             "compare-category", "recon-category"],
+                    help="stage to check (default: the next unfinished one)")
+    ck.add_argument("--baseline_tag", default="1sess")
+    ck.add_argument("--skip_clip_metric", action="store_true")
+    ck.set_defaults(func=cmd_check)
+
     pc = add("precompute")
     pc.add_argument("--force", action="store_true")
+    pc.add_argument("--skip_check", action="store_true", help="start without the checks")
     pc.set_defaults(func=cmd_precompute)
 
     v = add("verify")
@@ -878,6 +925,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--arm", nargs="*", default=None)
     t.add_argument("--seed", nargs="*", default=None)
     t.add_argument("--restart", action="store_true", help="ignore saved state and start over")
+    t.add_argument("--skip_check", action="store_true", help="start without the checks")
     t.add_argument("--ignore-memory-check", action="store_true",
                    dest="ignore_memory_check",
                    help="attempt the run even if it is predicted not to fit")
@@ -888,6 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--seed", nargs="*", default=None)
     pr.add_argument("--prior_timesteps", type=int, default=20)
     pr.add_argument("--force", action="store_true")
+    pr.add_argument("--skip_check", action="store_true", help="start without the checks")
     pr.set_defaults(func=cmd_predict)
 
     rc = add("recon")
@@ -959,7 +1008,8 @@ def main(argv=None):
                           ("max_sessions", None), ("n_train", 688),
                           ("min_test", 100), ("rule", "dominant"), ("category", None),
                           ("baseline_tag", "1sess"), ("arm_name", None), ("compare_seed", 0),
-                          ("no_within", False)]:
+                          ("no_within", False), ("skip_check", False),
+                          ("skip_clip_metric", False), ("stage", None)]:
         if not hasattr(args, name):
             setattr(args, name, default)
     args.func(args)

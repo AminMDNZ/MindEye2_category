@@ -204,6 +204,12 @@ def figure_training_curves(run_dirs: dict[str, Path], out: Path, key: str = "los
     return out
 
 
+def _rgb(img) -> np.ndarray:
+    """[3, H, W] image in [0, 1] of any float type -> [H, W, 3] float32 for imshow.
+    (matplotlib cannot draw float16, which is how large image sets are kept in memory.)"""
+    return np.transpose(np.asarray(img, dtype=np.float32), (1, 2, 0)).clip(0, 1)
+
+
 def figure_qualitative(ground_truth, recons_by_arm: dict[str, "np.ndarray"], out: Path,
                        n: int = 8) -> Path:
     """Ground truth on top, one row per adaptation strategy underneath."""
@@ -214,14 +220,14 @@ def figure_qualitative(ground_truth, recons_by_arm: dict[str, "np.ndarray"], out
     fig, axes = plt.subplots(rows, n, figsize=(1.35 * n, 1.45 * rows))
     axes = np.atleast_2d(axes)
     for j in range(n):
-        axes[0, j].imshow(np.transpose(np.asarray(ground_truth[j]), (1, 2, 0)).clip(0, 1))
+        axes[0, j].imshow(_rgb(ground_truth[j]))
         axes[0, j].axis("off")
     for i, arm in enumerate(arms, start=1):
         imgs = recons_by_arm[arm]
         for j in range(n):
             axes[i, j].axis("off")
             if j < len(imgs):
-                axes[i, j].imshow(np.transpose(np.asarray(imgs[j]), (1, 2, 0)).clip(0, 1))
+                axes[i, j].imshow(_rgb(imgs[j]))
     for i, label in enumerate(["ground truth"] + arms):
         axes[i, 0].axis("on")
         axes[i, 0].set_xticks([])
@@ -295,7 +301,7 @@ def figure_retrieval_grid(
             ax.set_ylabel(label, rotation=0, ha="right", va="center", fontsize=7.5)
 
     for j in range(n):
-        axes[0, j].imshow(np.transpose(np.asarray(ground_truth[j]), (1, 2, 0)).clip(0, 1))
+        axes[0, j].imshow(_rgb(ground_truth[j]))
         _blank(axes[0, j])
     _blank(axes[0, 0], "stimulus")
 

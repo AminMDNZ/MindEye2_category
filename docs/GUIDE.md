@@ -198,6 +198,22 @@ pairwise and draws ground truth, session-1 and category-trained side by side
 (`results/<tag>/figures/category_reconstructions.png`). `--n_images N` decodes a fixed
 random subset instead of all of them.
 
+**Repeats: fewer images, all 3 viewings (`configs/category_animal_repeats_g0.yaml`, `_g1`).**
+`viewing: all` trains on every viewing of each image; `subset_of: 700` draws the images
+from the 700 of the first animal run (same category, rule and seed), and `subset_index`
+picks one of several groups that never share an image. Groups 0 and 1 are 229 images
+x 3 viewings = 687 trials each, the same count as one session. Compare a group with the
+700-image run (`compare-category --baseline_tag cat-animal-only-700-first-s0`) to see
+the effect of repeats alone, and the two groups with each other to see how much depends
+on which images were picked. Reconstruction files are named by the test images they
+hold, so baselines that were already decoded are reused.
+
+**Checks before long stages (`cli check`).** Reports, for the next unfinished stage (or
+`--stage`), whether the workspace is persistent and writable, the disk, GPU memory and
+RAM are enough, packages import, and every input file is present, complete and the
+right size, each with a fix. `precompute`, `train`, `predict` and `recon-category` run
+the same checks first and stop before starting on any FAIL (`--skip_check` overrides).
+
 Counting images across sessions needs the subject's whole trial history, which
 `categories` builds first (also available on its own as `cli trials`): every session's
 behaviour table (~9 MB each, ~350 MB for subj01's 40 sessions), grouped by image. Any

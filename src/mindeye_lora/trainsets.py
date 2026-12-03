@@ -43,7 +43,7 @@ from .trials import TrialPool, prepare_trial_pool
 from .utils import log, write_json
 
 KINDS = ("category",)
-VIEWINGS = ("first",)
+VIEWINGS = ("first", "all")
 N_BEHAV_COLS = 17
 
 
@@ -55,6 +55,11 @@ class TrainSetSpec:
     n_images: int = 700
     viewing: str = "first"
     selection_seed: int = 0
+    # Repeats design: draw the images from the `subset_of` images an earlier run of the
+    # same category/rule/seed selected (e.g. 700), as group `subset_index` of disjoint
+    # groups of `n_images`. None = draw from every eligible image (the original design).
+    subset_of: int | None = None
+    subset_index: int = 0
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrainSetSpec":
@@ -71,17 +76,39 @@ class TrainSetSpec:
             raise ValueError(f"train_set.viewing must be one of {VIEWINGS}, got {spec.viewing!r}")
         if int(spec.n_images) < 1:
             raise ValueError("train_set.n_images must be positive")
+        if spec.subset_of is not None:
+            n, of, k = int(spec.n_images), int(spec.subset_of), int(spec.subset_index)
+            if k < 0 or (k + 1) * n > of:
+                raise ValueError(
+                    f"train_set: group {k} of {n} images needs {(k + 1) * n} of the "
+                    f"subset_of={of} images; at most {of // n} disjoint groups fit")
+        elif int(spec.subset_index) != 0:
+            raise ValueError("train_set.subset_index needs subset_of")
         return spec
 
     @property
     def tag(self) -> str:
         slug = re.sub(r"[^a-z0-9]+", "", self.category.lower())
-        return (f"cat-{slug}-{self.rule}-{int(self.n_images)}-{self.viewing}"
-                f"-s{int(self.selection_seed)}")
+        tag = (f"cat-{slug}-{self.rule}-{int(self.n_images)}-{self.viewing}"
+               f"-s{int(self.selection_seed)}")
+        if self.subset_of is not None:   # unchanged tags for the original design
+            tag += f"-of{int(self.subset_of)}g{int(self.subset_index)}"
+        return tag
 
     def describe(self) -> str:
-        return (f"{int(self.n_images)} different '{self.category}' images (rule: {self.rule}), "
-                f"{self.viewing} viewing of each, from all sessions")
+        views = "all 3 viewings" if self.viewing == "all" else f"{self.viewing} viewing"
+        text = (f"{int(self.n_images)} different '{self.category}' images (rule: "
+                f"{self.rule}), {views} of each, from all sessions")
+        if self.subset_of is not None:
+            text += (f"; group {int(self.subset_index)} of the {int(self.subset_of)} images "
+                     f"of the {self.parent().tag} run")
+        return text
+
+    def parent(self) -> "TrainSetSpec":
+        """The original-design run whose images this group is drawn from."""
+        return TrainSetSpec(kind=self.kind, category=self.category, rule=self.rule,
+                            n_images=int(self.subset_of or self.n_images), viewing="first",
+                            selection_seed=self.selection_seed)
 
 
 def category_index(table: ObjectTable, name: str) -> int:
@@ -105,16 +132,31 @@ def select_category_trials(pool: TrialPool, table: ObjectTable, spec: TrainSetSp
     candidates = pool.image_ids[member[pool.image_ids]]
     test_ids = pool.test_image_ids[member[pool.test_image_ids]]
     n = int(spec.n_images)
-    if len(candidates) < n:
+    n_draw = int(spec.subset_of) if spec.subset_of is not None else n
+    if len(candidates) < n_draw:
         raise ValueError(
             f"Only {len(candidates)} different '{spec.category}' images under rule "
-            f"'{spec.rule}' for subj{subj:02d}; train_set.n_images asks for {n}."
+            f"'{spec.rule}' for subj{subj:02d}; the training set needs {n_draw}."
         )
+    # Exactly the draw the original design makes for `n_draw` images, so a repeats group
+    # is guaranteed to come from the earlier run's images (tested).
     rng = np.random.default_rng(int(spec.selection_seed))
-    chosen = np.sort(rng.choice(candidates, size=n, replace=False))
+    chosen = np.sort(rng.choice(candidates, size=n_draw, replace=False))
+    if spec.subset_of is not None:
+        order = np.random.default_rng([int(spec.selection_seed), 1]).permutation(chosen)
+        k = int(spec.subset_index)
+        chosen = np.sort(order[k * n:(k + 1) * n])
 
-    picks = np.array([pool.trials_of(int(c))[0] for c in chosen], dtype=np.int64)  # first
-    behav = np.full((n, N_BEHAV_COLS), -1, dtype=np.float32)
+    if spec.viewing == "first":
+        picks = np.array([pool.trials_of(int(c))[0] for c in chosen], dtype=np.int64)
+    else:   # "all": every viewing of every image
+        per = [pool.trials_of(int(c)) for c in chosen]
+        short = [int(c) for c, t in zip(chosen, per) if len(t) < 3]
+        if short:
+            raise ValueError(f"{len(short)} chosen images were seen fewer than 3 times "
+                             f"(e.g. {short[0]}); viewing 'all' expects 3 each")
+        picks = np.concatenate(per).astype(np.int64)
+    behav = np.full((len(picks), N_BEHAV_COLS), -1, dtype=np.float32)
     behav[:, BEHAV_COCO_IDX] = pool.coco_ids[picks]
     behav[:, BEHAV_SUBJECT] = subj
     behav[:, BEHAV_SESSION] = pool.sessions[picks]
@@ -127,6 +169,7 @@ def select_category_trials(pool: TrialPool, table: ObjectTable, spec: TrainSetSp
         "description": spec.describe(),
         "n_candidates": int(len(candidates)),
         "n_selected": n,
+        "n_trials": int(len(picks)),
         "trials_per_session": {int(s): int(c) for s, c in zip(sessions, per_session)},
         "test_images_in_category": int(len(test_ids)),
         "selected_image_ids": chosen.tolist(),

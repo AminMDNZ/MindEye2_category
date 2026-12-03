@@ -23,6 +23,7 @@ the category test images (the first row of the table).
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,25 @@ from .stats import cohens_dz, paired_bootstrap, paired_tests
 from .utils import log, read_json, write_json
 
 METRICS = ("two_way_clip", "cosine")
+
+
+def baseline_name(baseline_tag: str) -> str:
+    """How a baseline is called in tables and figures."""
+    return "session-1" if baseline_tag == "1sess" else baseline_tag
+
+
+def output_suffix(baseline_tag: str) -> str:
+    """Result files against session 1 keep their original names; any other baseline
+    gets its own files, so comparisons never overwrite each other."""
+    return "" if baseline_tag == "1sess" else f"_vs_{baseline_tag}"
+
+
+def image_set_name(spec, n: int | None) -> str:
+    """Names reconstruction files by WHICH test images they hold (category, rule and
+    subset), not by the run that asked for them, so every training set of the same
+    category reuses the same decoded baseline images instead of decoding them again."""
+    slug = re.sub(r"[^a-z0-9]+", "", spec.category.lower())
+    return f"{slug}-{spec.rule}-test" + (f"-n{int(n)}" if n else "")
 
 
 def nsd_ids_for_rows(ws, subj: int, tag: str, rows: np.ndarray) -> np.ndarray:
@@ -155,6 +175,8 @@ def run_comparison(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     return {
         "category_run": run_cat.name,
         "baseline_run": run_base.name,
+        "baseline_name": baseline_name(baseline_tag),
+        "output_suffix": output_suffix(baseline_tag),
         "train_set": spec.describe(),
         "n_category_test_images": int(len(category_ids)),
         "primary": rows[0],
@@ -169,10 +191,10 @@ def format_result(res: dict) -> str:
         f"baseline run : {res['baseline_run']}",
         f"training set : {res['train_set']}",
         "",
-        "difference = category-trained minus session-1, on the same images "
-        "(positive = category training is better)",
+        f"difference = this run minus {res.get('baseline_name', 'session-1')}, on the same "
+        "images (positive = this run is better)",
         "",
-        f"  {'test images':34s} {'metric':13s} {'n':>5s} {'category':>9s} {'session1':>9s} "
+        f"  {'test images':34s} {'metric':13s} {'n':>5s} {'this run':>9s} {'baseline':>9s} "
         f"{'diff':>8s}  {'95% CI':>19s} {'p (t)':>9s} {'p (W)':>9s} {'d_z':>6s}",
     ]
     for r in res["rows"]:
@@ -182,13 +204,14 @@ def format_result(res: dict) -> str:
             f"[{r['ci_low']:+.4f}, {r['ci_high']:+.4f}] {r['t_p']:>9.2g} "
             f"{r['wilcoxon_p']:>9.2g} {r['cohens_dz']:>+6.2f}")
     p = res["primary"]
+    base = res.get("baseline_name", "session-1")
     verdict = ("better" if p["ci_low"] > 0 else "worse" if p["ci_high"] < 0
-               else "not distinguishable from session-1")
-    lines += ["", f"primary (fixed in advance): two-way on the {p['group']} -> category "
-                  f"training is {verdict} (diff {p['mean_diff']:+.4f}, 95% CI "
+               else f"not distinguishable from {base}")
+    lines += ["", f"primary (fixed in advance): two-way on the {p['group']} -> this run "
+                  f"is {verdict} (diff {p['mean_diff']:+.4f}, 95% CI "
                   f"[{p['ci_low']:+.4f}, {p['ci_high']:+.4f}])"]
     if res["baseline_two_way_by_seed"]:
-        lines += ["", "session-1 two-way by seed (how much the baseline moves on its own):"]
+        lines += ["", f"{base} two-way by seed (how much the baseline moves on its own):"]
         for s, g in res["baseline_two_way_by_seed"].items():
             lines.append("  seed " + str(s) + ": " +
                          " · ".join(f"{k.split(' test')[0]} {v:.4f}" for k, v in g.items()))
@@ -196,7 +219,7 @@ def format_result(res: dict) -> str:
 
 
 def save_result(ws, res: dict) -> Path:
-    path = ws["results"] / "category_comparison.json"
+    path = ws["results"] / f"category_comparison{res.get('output_suffix', '')}.json"
     write_json(path, res)
     log.info("comparison -> %s", path)
     return path
@@ -272,10 +295,11 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     from .evaluate import ImageMetricSuite
     from .recon import load_ground_truth, reconstruct_for_run
     from .report import figure_qualitative
-    from .trainsets import selection_path
+    from .trainsets import TrainSetSpec, selection_path
 
     if not cfg.train_set:
         raise ValueError("recon-category needs a config with a train_set")
+    spec = TrainSetSpec.from_dict(cfg.train_set)
     arm = arm or cfg.arms[0].name
     tag = cfg.data_tag
     selection = read_json(selection_path(ws, cfg.subj, tag))
@@ -283,8 +307,10 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
         raise FileNotFoundError(f"no selection record for {tag}; run `assets` first")
     category_ids = np.asarray(selection["category_test_image_ids"], dtype=np.int64)
 
-    runs = {"session-1": (baseline_tag, ws["runs"] / f"subj{cfg.subj:02d}_{baseline_tag}_{arm}_seed{seed}"),
-            "category-trained": (tag, ws["runs"] / f"subj{cfg.subj:02d}_{tag}_{arm}_seed{seed}")}
+    base, this = baseline_name(baseline_tag), "this run"
+    runs = {base: (baseline_tag, ws["runs"] / f"subj{cfg.subj:02d}_{baseline_tag}_{arm}_seed{seed}"),
+            this: (tag, ws["runs"] / f"subj{cfg.subj:02d}_{tag}_{arm}_seed{seed}")}
+    imgset = image_set_name(spec, n)
     from .evaluate import PredictionStore
 
     # Check every run before decoding anything: decoding one run takes ~1.5 h on a T4,
@@ -301,23 +327,33 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
 
     recons, ids_by_run = {}, {}
     for label, (run_tag, run_dir) in runs.items():
-        out = run_dir / f"reconstructions_{tag}.pt"
+        out = run_dir / f"reconstructions_{imgset}.pt"
         pos, ids = category_positions(ws, cfg.subj, run_tag, run_dir, category_ids, n=n)
         d = None
-        if out.exists() and not force:
+        # Reuse any saved file holding exactly these images: the new name first, then
+        # files named after another training set (e.g. the 700-image run decoded the
+        # session-1 baseline's 179 animal images already; no need to spend 1.5 h again).
+        candidates = [] if force else [out] + sorted(
+            f for f in run_dir.glob("reconstructions_*.pt") if f != out)
+        for f in candidates:
+            if not f.exists():
+                continue
             try:
-                d = torch.load(out, map_location="cpu", weights_only=False)
+                dd = torch.load(f, map_location="cpu", weights_only=False)
             except Exception as exc:     # truncated by an unfinished Drive upload
-                log.warning("%s is unreadable (%s); decoding again", out.name, exc)
-            if d is not None:
-                saved = nsd_ids_for_rows(ws, cfg.subj, run_tag, d["rows"].numpy())
-                if np.array_equal(saved, ids):
-                    log.info("reusing %d reconstructions for %s", len(saved), run_dir.name)
-                else:   # e.g. a --n_images quick look saved earlier: redo THIS run only
-                    log.info("%s holds %d other images (an earlier --n_images run?); "
-                             "decoding the %d requested ones", out.name, len(saved), len(ids))
-                    d = None
-                    out.unlink(missing_ok=True)
+                log.warning("%s is unreadable (%s); skipping it", f.name, exc)
+                continue
+            saved = nsd_ids_for_rows(ws, cfg.subj, run_tag, dd["rows"].numpy())
+            if np.array_equal(saved, ids):
+                log.info("reusing %d reconstructions for %s (%s)", len(saved), run_dir.name,
+                         f.name)
+                d = dd
+                break
+            if f == out:   # e.g. an --n_images quick look under this name: redo it
+                log.info("%s holds %d other images; decoding the %d requested ones",
+                         f.name, len(saved), len(ids))
+                out.unlink(missing_ok=True)
+            del dd
         if d is None:
             log.info("decoding %d %s test images for %s", len(pos), tag, run_dir.name)
             reconstruct_for_run(run_dir / "predictions", out, ws, n_images=len(pos),
@@ -333,13 +369,13 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
 
     if not np.array_equal(*ids_by_run.values()):
         raise ValueError("the two runs reconstructed different images")
-    ids = ids_by_run["category-trained"]
+    ids = ids_by_run[this]
 
     meta = load_asset_meta(ws, cfg.subj, tag)
     cache = np.load(ws["data"] / f"subj{cfg.subj:02d}_coco_idx_{tag}.npy")
     row_of = {int(x): i for i, x in enumerate(cache)}
     gt = load_ground_truth(meta["files"]["images"], np.array([row_of[int(x)] for x in ids]),
-                           size=recons["category-trained"].shape[-1])
+                           size=recons[this].shape[-1])
 
     # Memory: score one run at a time, the small feature models first, then free them
     # all before the CLIP metric loads its (lean, ~4 GB) bigG image tower.
@@ -354,8 +390,11 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
         if stage == "clip" and skip_clip_metric:
             break
         for label, (run_tag, run_dir) in runs.items():
-            cache = run_dir / f"recon_metrics_{tag}.npz"
+            cache = run_dir / f"recon_metrics_{imgset}.npz"
             have = load_metric_cache(cache, ids)
+            for other in sorted(run_dir.glob("recon_metrics_*.npz")):   # older names
+                if other != cache:
+                    have = {**load_metric_cache(other, ids), **have}
             scores.setdefault(label, {}).update(have)
             todo = [m for m in wanted if m not in have]
             if not todo:
@@ -368,21 +407,33 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
             scores[label].update(got)
             save_metric_cache(cache, ids, scores[label])
         suite.release()
-    rows = image_metric_rows(scores["category-trained"], scores["session-1"])
+    rows = image_metric_rows(scores[this], scores[base])
+
+    # Save the numbers FIRST: the figure is the least important output and must never
+    # cost the table.
+    out_json = ws["results"] / f"category_reconstructions{output_suffix(baseline_tag)}.json"
+    res = {"category_run": runs[this][1].name,
+           "baseline_run": runs[base][1].name,
+           "baseline_name": base,
+           "n_images": int(len(ids)), "image_ids": ids.tolist(),
+           "rows": rows, "figure": None,
+           "skipped_metrics": ["clip"] if skip_clip_metric else []}
+    write_json(out_json, res)
 
     figdir = ws["figures"]
     figdir.mkdir(parents=True, exist_ok=True)
     k = min(figure_n, len(ids))
     pick = torch.as_tensor(np.linspace(0, len(ids) - 1, k).round().astype(np.int64))
-    fig = figure_qualitative(gt[pick].numpy(),
-                             {lbl: recons[lbl][pick].numpy() for lbl in recons},
-                             figdir / "category_reconstructions.png", n=k)
-    res = {"category_run": runs["category-trained"][1].name,
-           "baseline_run": runs["session-1"][1].name,
-           "n_images": int(len(ids)), "image_ids": ids.tolist(),
-           "rows": rows, "figure": str(fig),
-           "skipped_metrics": ["clip"] if skip_clip_metric else []}
-    write_json(ws["results"] / "category_reconstructions.json", res)
+    try:
+        fig = figure_qualitative(gt[pick].float().numpy(),
+                                 {lbl: recons[lbl][pick].float().numpy() for lbl in recons},
+                                 figdir / f"category_reconstructions{output_suffix(baseline_tag)}.png",
+                                 n=k)
+        res["figure"] = str(fig)
+        write_json(out_json, res)
+    except Exception as exc:   # never lose the table over a plotting problem
+        log.warning("figure failed (%s: %s); the table above is saved in %s",
+                    type(exc).__name__, exc, out_json.name)
     return res
 
 
@@ -392,19 +443,20 @@ def format_recon_result(res: dict) -> str:
         f"  category run : {res['category_run']}",
         f"  baseline run : {res['baseline_run']}",
         "",
-        "diff = category-trained minus session-1 on the same images; 'better' accounts "
-        "for metrics where lower is better",
+        f"diff = this run minus {res.get('baseline_name', 'session-1')} on the same images; "
+        "'better' accounts for metrics where lower is better",
         "",
-        f"  {'metric':10s} {'category':>9s} {'session1':>9s} {'diff':>8s}  {'95% CI':>19s} "
+        f"  {'metric':10s} {'this run':>9s} {'baseline':>9s} {'diff':>8s}  {'95% CI':>19s} "
         f"{'p (t)':>9s} {'p (W)':>9s}  verdict",
     ]
     for r in res["rows"]:
         sign = 1 if r["higher_is_better"] else -1
         lo, hi = sorted((sign * r["ci_low"], sign * r["ci_high"]))
-        verdict = "category better" if lo > 0 else "session-1 better" if hi < 0 else "no clear difference"
+        verdict = ("this run better" if lo > 0 else f"{res.get('baseline_name', 'session-1')} better"
+                   if hi < 0 else "no clear difference")
         lines.append(
             f"  {r['metric']:10s} {r['mean_a']:>9.4f} {r['mean_b']:>9.4f} {r['mean_diff']:>+8.4f}  "
             f"[{r['ci_low']:+.4f}, {r['ci_high']:+.4f}] {r['t_p']:>9.2g} {r['wilcoxon_p']:>9.2g}  "
             f"{verdict}{'' if r['higher_is_better'] else '  (lower is better)'}")
-    lines += ["", f"figure -> {res['figure']}"]
+    lines += ["", f"figure -> {res['figure']}" if res.get("figure") else "figure: not drawn (see warning above)"]
     return "\n".join(lines)
