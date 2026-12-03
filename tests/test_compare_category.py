@@ -176,3 +176,14 @@ def test_image_metrics_can_be_computed_in_parts():
     every_other = ("ssim", "alexnet2", "alexnet5", "inception", "clip", "effnet", "swav")
     out = ImageMetricSuite(device="cpu")(r, g, skip=every_other)
     assert set(out) == {"pixcorr"} and len(out["pixcorr"]) == 4
+
+
+def test_metric_cache_round_trip_and_staleness(tmp_path):
+    ids = np.array([3, 5, 9])
+    CC.save_metric_cache(tmp_path / "m.npz", ids, {"ssim": np.array([0.1, 0.2, 0.3])})
+    got = CC.load_metric_cache(tmp_path / "m.npz", ids)
+    assert got["ssim"].tolist() == [0.1, 0.2, 0.3]
+    assert CC.load_metric_cache(tmp_path / "m.npz", np.array([3, 5])) == {}   # other images
+    assert CC.load_metric_cache(tmp_path / "missing.npz", ids) == {}
+    (tmp_path / "bad.npz").write_bytes(b"truncated")
+    assert CC.load_metric_cache(tmp_path / "bad.npz", ids) == {}

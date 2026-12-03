@@ -221,6 +221,28 @@ def category_positions(ws, subj: int, tag: str, run_dir: Path, category_ids: np.
     return np.array([pos_of[int(x)] for x in wanted], dtype=np.int64), wanted
 
 
+def load_metric_cache(path: Path, ids: np.ndarray) -> dict:
+    """Saved per-image metrics for exactly these images, or {} if absent/stale."""
+    if not Path(path).exists():
+        return {}
+    try:
+        with np.load(path) as z:
+            if not np.array_equal(z["image_ids"], ids):
+                return {}
+            return {k: z[k] for k in z.files if k != "image_ids"}
+    except Exception as exc:     # e.g. truncated by an unfinished Drive upload
+        log.warning("ignoring unreadable %s (%s)", Path(path).name, exc)
+        return {}
+
+
+def save_metric_cache(path: Path, ids: np.ndarray, metrics: dict) -> None:
+    path = Path(path)
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "wb") as fh:
+        np.savez(fh, image_ids=np.asarray(ids), **{k: np.asarray(v) for k, v in metrics.items()})
+    tmp.replace(path)
+
+
 def image_metric_rows(scores_a: dict, scores_b: dict) -> list[dict]:
     """Paired comparison per image metric (a = category-trained, b = session-1)."""
     from .metric_meta import HIGHER_IS_BETTER, IMAGE_METRICS
@@ -323,21 +345,28 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     # all before the CLIP metric loads its (lean, ~4 GB) bigG image tower.
     import gc
 
+    # Every finished metric is saved per run straight away, so a crash or disconnect
+    # (the CLIP step loads a 2B-parameter model) never costs the metrics already done.
+    light = ("pixcorr", "ssim", "alexnet2", "alexnet5", "inception", "effnet", "swav")
     suite = ImageMetricSuite(device=device)
     scores = {}
-    for label in recons:
-        r = recons[label].float()
-        scores[label] = suite(r, gt, skip=("clip",))
-        del r
-        gc.collect()
-    suite.release()
-    if not skip_clip_metric:
-        for label in recons:
+    for stage, wanted in (("light", light), ("clip", ("clip",))):
+        if stage == "clip" and skip_clip_metric:
+            break
+        for label, (run_tag, run_dir) in runs.items():
+            cache = run_dir / f"recon_metrics_{tag}.npz"
+            have = load_metric_cache(cache, ids)
+            scores.setdefault(label, {}).update(have)
+            todo = [m for m in wanted if m not in have]
+            if not todo:
+                log.info("reusing saved %s metrics for %s", "/".join(wanted), run_dir.name)
+                continue
             r = recons[label].float()
-            scores[label].update(suite(r, gt, skip=("pixcorr", "ssim", "alexnet2", "alexnet5",
-                                                    "inception", "effnet", "swav")))
+            got = suite(r, gt, skip=tuple(m for m in light + ("clip",) if m not in todo))
             del r
             gc.collect()
+            scores[label].update(got)
+            save_metric_cache(cache, ids, scores[label])
         suite.release()
     rows = image_metric_rows(scores["category-trained"], scores["session-1"])
 
