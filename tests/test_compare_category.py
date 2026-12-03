@@ -164,3 +164,15 @@ def test_image_metric_rows_respect_metric_direction():
     text = CC.format_recon_result({"n_images": 50, "category_run": "c", "baseline_run": "b",
                                    "rows": list(rows.values()), "figure": "f.png"})
     assert text.count("category better") == 2
+
+
+def test_image_metrics_can_be_computed_in_parts():
+    """recon-category scores the cheap metrics first and CLIP separately, to fit in RAM."""
+    torch = pytest.importorskip("torch")
+    from mindeye_lora.evaluate import ImageMetricSuite
+
+    g = torch.rand(4, 3, 32, 32)
+    r = (g + 0.1 * torch.rand_like(g)).clamp(0, 1)
+    every_other = ("ssim", "alexnet2", "alexnet5", "inception", "clip", "effnet", "swav")
+    out = ImageMetricSuite(device="cpu")(r, g, skip=every_other)
+    assert set(out) == {"pixcorr"} and len(out["pixcorr"]) == 4

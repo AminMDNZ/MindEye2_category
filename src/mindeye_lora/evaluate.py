@@ -455,6 +455,16 @@ class ImageMetricSuite:
         return m(self._norm(h)).flatten(1)
 
     @torch.no_grad()
+    def release(self, *names: str) -> None:
+        """Drop cached feature models (all if none named) and free their memory."""
+        import gc
+
+        for n in (names or list(self._cache)):
+            self._cache.pop(n, None)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def _clip_features(self, x: torch.Tensor) -> torch.Tensor:
         from .embeddings import CLIPTokenEmbedder
 
@@ -502,14 +512,16 @@ class ImageMetricSuite:
         return out
 
     @torch.no_grad()
-    def __call__(self, recons: torch.Tensor, targets: torch.Tensor, batch: int = 32) -> dict:
-        """recons/targets: [N, 3, H, W] float in [0, 1]."""
+    def __call__(self, recons: torch.Tensor, targets: torch.Tensor, batch: int = 32,
+                 skip: tuple = ()) -> dict:
+        """recons/targets: [N, 3, H, W] float in [0, 1]. `skip` names metrics to leave out."""
         recons = recons.clamp(0, 1)
         targets = targets.clamp(0, 1)
-        out: dict[str, np.ndarray] = {
-            "pixcorr": self._pixcorr(recons, targets),
-            "ssim": self._ssim(recons, targets),
-        }
+        out: dict[str, np.ndarray] = {}
+        if "pixcorr" not in skip:
+            out["pixcorr"] = self._pixcorr(recons, targets)
+        if "ssim" not in skip:
+            out["ssim"] = self._ssim(recons, targets)
 
         def feats(fn, label: str = "") -> tuple[torch.Tensor, torch.Tensor]:
             rs, gs = [], []
@@ -528,6 +540,8 @@ class ImageMetricSuite:
             ("inception", lambda x: self._generic_features(x, "inception", 299)),
             ("clip", self._clip_features),
         ]:
+            if key in skip:
+                continue
             try:
                 r, g = feats(fn, key)
                 out[key] = self._pairwise_two_way(r, g)
@@ -535,6 +549,8 @@ class ImageMetricSuite:
                 log.warning("metric %s failed: %s", key, exc)
 
         for key, name in [("effnet", "efficientnet"), ("swav", "swav")]:
+            if key in skip:
+                continue
             try:
                 r, g = feats(lambda x, n=name: self._generic_features(x, n), key)
                 rn = F.normalize(r, dim=1)

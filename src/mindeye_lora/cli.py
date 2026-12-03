@@ -515,7 +515,8 @@ def cmd_recon_category(args):
 
     res = recon_category(ws, cfg, baseline_tag=args.baseline_tag, arm=args.arm_name,
                          seed=args.compare_seed, n=args.n_images, num_steps=args.num_steps,
-                         device=_device(), force=args.force)
+                         device=_device(), force=args.force,
+                         skip_clip_metric=args.skip_clip_metric)
     print(format_recon_result(res))
 
 
@@ -859,6 +860,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="decode a fixed random subset instead of all category test images")
     rcc.add_argument("--num_steps", type=int, default=38)
     rcc.add_argument("--force", action="store_true")
+    rcc.add_argument("--skip_clip_metric", action="store_true",
+                     help="leave out the CLIP image metric (it loads the 2B-parameter bigG "
+                          "tower); the other seven are still computed")
     rcc.set_defaults(func=cmd_recon_category)
 
     pc = add("precompute")

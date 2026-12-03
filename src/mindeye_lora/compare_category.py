@@ -241,7 +241,8 @@ def image_metric_rows(scores_a: dict, scores_b: dict) -> list[dict]:
 
 def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
                    seed: int = 0, n: int | None = None, num_steps: int = 38,
-                   device: str = "cuda", force: bool = False, figure_n: int = 12) -> dict:
+                   device: str = "cuda", force: bool = False, figure_n: int = 12,
+                   skip_clip_metric: bool = False) -> dict:
     """Decode the category test images from both runs, score and compare them."""
     import torch
 
@@ -304,7 +305,9 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
         got = nsd_ids_for_rows(ws, cfg.subj, run_tag, d["rows"].numpy())
         if not np.array_equal(got, ids):
             raise ValueError(f"{out.name} holds other images than requested; rerun with --force")
-        recons[label], ids_by_run[label] = d["recons"], got
+        # half precision while waiting: two runs of 179 x 3 x 768 x 768 are 2.5 GB in fp32
+        recons[label], ids_by_run[label] = d["recons"].half(), got
+        del d
 
     if not np.array_equal(*ids_by_run.values()):
         raise ValueError("the two runs reconstructed different images")
@@ -316,8 +319,26 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     gt = load_ground_truth(meta["files"]["images"], np.array([row_of[int(x)] for x in ids]),
                            size=recons["category-trained"].shape[-1])
 
+    # Memory: score one run at a time, the small feature models first, then free them
+    # all before the CLIP metric loads its (lean, ~4 GB) bigG image tower.
+    import gc
+
     suite = ImageMetricSuite(device=device)
-    scores = {label: suite(r, gt) for label, r in recons.items()}
+    scores = {}
+    for label in recons:
+        r = recons[label].float()
+        scores[label] = suite(r, gt, skip=("clip",))
+        del r
+        gc.collect()
+    suite.release()
+    if not skip_clip_metric:
+        for label in recons:
+            r = recons[label].float()
+            scores[label].update(suite(r, gt, skip=("pixcorr", "ssim", "alexnet2", "alexnet5",
+                                                    "inception", "effnet", "swav")))
+            del r
+            gc.collect()
+        suite.release()
     rows = image_metric_rows(scores["category-trained"], scores["session-1"])
 
     figdir = ws["figures"]
@@ -330,7 +351,8 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     res = {"category_run": runs["category-trained"][1].name,
            "baseline_run": runs["session-1"][1].name,
            "n_images": int(len(ids)), "image_ids": ids.tolist(),
-           "rows": rows, "figure": str(fig)}
+           "rows": rows, "figure": str(fig),
+           "skipped_metrics": ["clip"] if skip_clip_metric else []}
     write_json(ws["results"] / "category_reconstructions.json", res)
     return res
 

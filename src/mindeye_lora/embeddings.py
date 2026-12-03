@@ -25,6 +25,55 @@ ARCH = "ViT-bigG-14"
 PRETRAINED = "laion2b_s39b_b160k"
 
 
+def _strip(key: str) -> str:
+    return key[len("module."):] if key.startswith("module.") else key
+
+
+def load_visual_tower_lean(device: str = "cuda", dtype=torch.float16) -> torch.nn.Module:
+    """Build only bigG's image tower and load its weights tensor by tensor, in `dtype`.
+
+    `open_clip.create_model_and_transforms` builds the whole model (image + text towers,
+    ~2.5B parameters) in fp32 and then reads the checkpoint into a second fp32 copy:
+    ~20 GB of RAM at the peak, more than a standard Colab runtime has once anything else
+    is loaded. Here the model is created on the `meta` device (no memory), only the
+    `visual.*` tensors are read (memory-mapped), each cast to fp16 as it is read, and
+    then moved to the GPU: ~4 GB peak. The resulting tower is identical to the one the
+    full path produces.
+    """
+    import open_clip
+    from open_clip.pretrained import download_pretrained, get_pretrained_cfg
+
+    ckpt = Path(download_pretrained(get_pretrained_cfg(ARCH, PRETRAINED)))
+    with torch.device("meta"):
+        model = open_clip.create_model(ARCH, pretrained=None, device="meta")
+    visual = model.visual
+    del model
+
+    if ckpt.suffix == ".safetensors":
+        from safetensors import safe_open
+
+        with safe_open(str(ckpt), framework="pt", device="cpu") as f:
+            sd = {_strip(k)[len("visual."):]: f.get_tensor(k).to(dtype)
+                  for k in f.keys() if _strip(k).startswith("visual.")}
+    else:
+        state = torch.load(ckpt, map_location="cpu", mmap=True, weights_only=True)
+        state = state.get("state_dict", state)
+        sd = {_strip(k)[len("visual."):]: v.to(dtype)
+              for k, v in state.items() if _strip(k).startswith("visual.")}
+        del state
+    if not sd:
+        raise ValueError(f"no visual.* weights found in {ckpt.name}")
+    visual.load_state_dict(sd, strict=True, assign=True)
+    del sd
+    meta_left = [n for n, t in list(visual.named_parameters()) + list(visual.named_buffers())
+                 if t.is_meta]
+    if meta_left:
+        raise ValueError(f"tensors left unloaded: {meta_left[:3]}")
+    log.info("CLIP image tower loaded lean (%s, %.2fB params)", str(dtype).split(".")[-1],
+             sum(p.numel() for p in visual.parameters()) / 1e9)
+    return visual.to(device)
+
+
 class CLIPTokenEmbedder(torch.nn.Module):
     """Frozen bigG image tower returning [B, 256, 1664] token embeddings.
 
@@ -48,13 +97,18 @@ class CLIPTokenEmbedder(torch.nn.Module):
                 arch=ARCH, version=PRETRAINED, output_tokens=True, only_tokens=True
             ).to(device, dtype).eval()
         elif backend == "open_clip":
-            import open_clip
+            try:
+                self.visual = load_visual_tower_lean(device, dtype)
+            except Exception as exc:   # pragma: no cover - depends on the open_clip version
+                log.warning("lean CLIP loading failed (%s: %s); building the full model "
+                            "instead (needs ~20 GB of RAM)", type(exc).__name__, exc)
+                import open_clip
 
-            model, _, _ = open_clip.create_model_and_transforms(ARCH, pretrained=PRETRAINED)
-            self.visual = model.visual
+                model, _, _ = open_clip.create_model_and_transforms(ARCH, pretrained=PRETRAINED)
+                self.visual = model.visual.to(device, dtype)
+                del model
             self.visual.output_tokens = True
-            self.visual = self.visual.to(device, dtype).eval()
-            del model
+            self.visual = self.visual.eval()
         else:
             raise ValueError(f"unknown CLIP backend: {backend}")
 
