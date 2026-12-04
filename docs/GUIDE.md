@@ -208,6 +208,21 @@ the effect of repeats alone, and the two groups with each other to see how much 
 on which images were picked. Reconstruction files are named by the test images they
 hold, so baselines that were already decoded are reused.
 
+**Smoke test (`configs/smoke_repeats.yaml`).** Group 0 shrunk to 24 images x 3 viewings
+and 3 epochs, under its own tag; runs every stage of step 4 in ~20-30 min on a T4 to find
+bugs before the 3-hour run (notebook section 11, whose last cell deletes its files). Its
+numbers mean nothing.
+
+**Reuse across training sets.** Every training set shares the 1,000 test images and their
+3,000 trials. `assets` copies brain data and images another training set already fetched
+(checking a few copied rows against the source, else fetching everything), and
+`precompute` copies CLIP targets when every image is already embedded (checking that the
+stored images match). Nothing is reused otherwise; `--force` recomputes.
+
+**Checks skip what is already done.** `recon-category` only asks for a GPU while there is
+still something to decode or score: with every reconstruction and metric saved, it prints
+the table and draws the figure on a CPU runtime.
+
 **Checks before long stages (`cli check`).** Reports, for the next unfinished stage (or
 `--stage`), whether the workspace is persistent and writable, the disk, GPU memory and
 RAM are enough, packages import, and every input file is present, complete and the

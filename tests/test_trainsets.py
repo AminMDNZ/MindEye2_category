@@ -247,3 +247,26 @@ def test_real_repeats_configs_are_valid_and_disjoint_by_construction():
     assert b.data_tag == "cat-animal-only-229-all-s0-of700g1"
     sa, sb = (TS.TrainSetSpec.from_dict(c.train_set) for c in (a, b))
     assert sa.parent().tag == sb.parent().tag == "cat-animal-only-700-first-s0"
+
+
+def test_smaller_group_is_the_start_of_the_bigger_one():
+    # the smoke test's 24 images are the first 24 of group 0's 229, so it runs on the
+    # same kind of data as the real run
+    p, t = pool(), object_table()
+    small = TS.select_category_trials(p, t, group(0, n=2))[1]["selected_image_ids"]
+    big = TS.select_category_trials(p, t, group(0, n=5))[1]["selected_image_ids"]
+    assert set(small) < set(big)
+
+
+def test_smoke_config_is_group0_made_tiny():
+    import yaml
+
+    g0 = yaml.safe_load(open("configs/category_animal_repeats_g0.yaml"))
+    sm = yaml.safe_load(open("configs/smoke_repeats.yaml"))
+    assert sm["train_set"] == {**g0["train_set"], "n_images": 24}
+    assert (sm["epochs"], sm["eval_every"]) == (3, 3)
+    for k in ("train_set", "epochs", "eval_every", "arms"):
+        g0.pop(k), sm.pop(k)
+    assert sm == g0                                   # everything else identical
+    assert TS.TrainSetSpec.from_dict(yaml.safe_load(
+        open("configs/smoke_repeats.yaml"))["train_set"]).tag == "cat-animal-only-24-all-s0-of700g0"

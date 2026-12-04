@@ -212,7 +212,9 @@ class RemoteH5:
                 with np.load(cache_path) as z:
                     if int(z["n_total"]) == len(idx):
                         cached, done = z["rows"], int(z["done"])
-                        out[: len(cached)] = cached
+                        # rows are stored in fetch (sorted) order, so resuming is
+                        # correct whatever order the indices were given in
+                        out[order[: len(cached)]] = cached
                         log.info("resuming %s from row %d/%d", self.filename, done, len(idx))
             except Exception as exc:
                 log.warning("ignoring unusable fetch cache (%s)", exc)
@@ -232,7 +234,7 @@ class RemoteH5:
                 # handle to keep the atomic temp-then-rename intact.
                 tmp = Path(str(cache_path) + ".tmp")
                 with open(tmp, "wb") as fh:
-                    np.savez(fh, rows=out[:fetched], done=fetched, n_total=len(idx))
+                    np.savez(fh, rows=out[order[:fetched]], done=fetched, n_total=len(idx))
                     fh.flush()
                     os.fsync(fh.fileno())
                 tmp.replace(cache_path)
@@ -259,6 +261,72 @@ def gather_rows(filename: str, indices: Sequence[int], local_copy: Path | None,
         return local_h5_take(Path(local_copy), indices)
     with RemoteH5(filename) as rh:
         return rh.take(indices, cache_path=cache_path)
+
+
+def donor_files(data: Path, subj: int, index_prefix: str, values_prefix: str,
+                exclude_tag: str) -> list[tuple[Path, Path]]:
+    """(index, values) file pairs saved by OTHER training sets of this subject."""
+    pairs = []
+    for idx in sorted(Path(data).glob(f"subj{subj:02d}_{index_prefix}_*.npy")):
+        tag = idx.name[len(f"subj{subj:02d}_{index_prefix}_"):-len(".npy")]
+        vals = Path(data) / f"subj{subj:02d}_{values_prefix}_{tag}.npy"
+        if tag != exclude_tag and vals.exists():
+            pairs.append((idx, vals))
+    return pairs
+
+
+def gather_reusing(filename: str, indices: Sequence[int], local_copy: Path | None,
+                   cache_path: Path | None, donors: Sequence[tuple[Path, Path]],
+                   n_verify: int = 2) -> np.ndarray:
+    """Like `gather_rows`, but rows another training set already fetched are copied
+    from its files instead of streamed again (the 1,000 test images and their 3,000
+    trials are the same for every training set: ~10 min saved per new set).
+
+    Safety: a few copied rows are fetched fresh and compared; on any mismatch, or any
+    unreadable donor, everything is fetched as before."""
+    idx = np.asarray(indices, dtype=np.int64)
+    n = len(idx)
+    out, found = None, np.zeros(n, dtype=bool)
+    for idx_path, val_path in donors:
+        try:
+            d_idx = np.load(idx_path)
+            d_val = np.load(val_path, mmap_mode="r")
+        except Exception as exc:          # e.g. a truncated Drive upload
+            log.warning("not reusing %s (%s)", Path(val_path).name, exc)
+            continue
+        if d_idx.ndim != 1 or len(d_idx) != len(d_val):
+            continue
+        if out is not None and d_val.shape[1:] != out.shape[1:]:
+            continue
+        pos = {int(x): i for i, x in enumerate(d_idx)}
+        need = np.array([j for j in np.flatnonzero(~found) if int(idx[j]) in pos],
+                        dtype=np.int64)
+        if not len(need):
+            continue
+        if out is None:
+            out = np.empty((n, *d_val.shape[1:]), dtype=d_val.dtype)
+        src = np.array([pos[int(idx[j])] for j in need], dtype=np.int64)
+        order = np.argsort(src)                 # sequential reads from the memmap
+        out[need[order]] = d_val[src[order]]
+        found[need] = True
+        log.info("reusing %d rows of %s from %s", len(need), filename, Path(val_path).name)
+    if out is None:
+        return gather_rows(filename, idx, local_copy, cache_path=cache_path)
+
+    check = np.flatnonzero(found)[:: max(1, int(found.sum()) // max(1, n_verify))][:n_verify]
+    fresh = gather_rows(filename, idx[check], local_copy)
+    if fresh.shape[1:] != out.shape[1:] or not np.allclose(
+            fresh.astype(np.float32), out[check].astype(np.float32), atol=1e-3, equal_nan=True):
+        log.warning("reused rows of %s do not match the source; fetching everything", filename)
+        return gather_rows(filename, idx, local_copy, cache_path=cache_path)
+
+    missing = np.flatnonzero(~found)
+    log.info("%s: %d of %d rows reused (checked %d against the source), %d to fetch",
+             filename, int(found.sum()), n, len(check), len(missing))
+    if len(missing):
+        out[missing] = gather_rows(filename, idx[missing], local_copy,
+                                   cache_path=cache_path).astype(out.dtype)
+    return out
 
 
 # --------------------------------------------------------------------------------------
@@ -483,8 +551,9 @@ def prepare_assets(
     uniq_trials = np.unique(trials)
     betas_name = BETAS_TPL.format(subj=subj)
     local_betas = hf_download(betas_name, assets) if full_local_hdf5 else None
-    voxels = gather_rows(betas_name, uniq_trials, local_betas,
-                         cache_path=data / f"_fetch_voxels_subj{subj:02d}_{tag}.npz")
+    voxels = gather_reusing(betas_name, uniq_trials, local_betas,
+                            cache_path=data / f"_fetch_voxels_subj{subj:02d}_{tag}.npz",
+                            donors=donor_files(data, subj, "voxel_trials", "voxels", tag))
     np.save(paths.voxels, voxels.astype(np.float32))
     np.save(paths.voxel_index, uniq_trials)
     log.info("voxels: %s -> %s", voxels.shape, human_bytes(paths.voxels.stat().st_size))
@@ -495,8 +564,9 @@ def prepare_assets(
     ).astype(np.int64)
     uniq_coco = np.unique(coco)
     local_coco = hf_download(COCO_IMAGES, assets) if full_local_hdf5 else None
-    images = gather_rows(COCO_IMAGES, uniq_coco, local_coco,
-                         cache_path=data / f"_fetch_images_subj{subj:02d}_{tag}.npz")
+    images = gather_reusing(COCO_IMAGES, uniq_coco, local_coco,
+                            cache_path=data / f"_fetch_images_subj{subj:02d}_{tag}.npz",
+                            donors=donor_files(data, subj, "coco_idx", "images", tag))
     np.save(paths.images, images)  # float16 [N, 3, 224, 224] in [0, 1]
     np.save(paths.image_index, uniq_coco)
     log.info("images: %s -> %s", images.shape, human_bytes(paths.images.stat().st_size))

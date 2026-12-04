@@ -204,15 +204,26 @@ def run_checks(ws, cfg, stage: str, probes: Probes | None = None,
     except OSError as exc:
         add("workspace writable", "fail", str(exc)[:120], "Check the workspace path.")
 
+    # recon-category with everything already decoded and scored only prints the table
+    # and draws the figure: no GPU, decoder or extra RAM needed.
+    recon_left = (recon_work_left(ws, cfg, baseline_tag, skip_clip_metric)
+                  if stage == "recon-category" else None)
+    nothing_to_compute = recon_left == []
+
     need = DISK_GB.get(stage, 0)
-    if stage == "recon-category" and not (ws["assets"] / "unclip6_fp16_shards" / "index.json").exists():
+    if (stage == "recon-category" and not nothing_to_compute
+            and not (ws["assets"] / "unclip6_fp16_shards" / "index.json").exists()):
         need += DECODER_DOWNLOAD_GB
     free = p.disk_free_gb(root)
     add("disk space", "ok" if free >= need else "fail", f"{free:.0f} GB free, ~{need} GB needed",
         "" if free >= need else "Free disk space or use a bigger disk.")
 
     # -- hardware ---------------------------------------------------------------------
-    if stage in GPU_GB:
+    if nothing_to_compute:
+        add("GPU", "ok", "not needed: reconstructions and metrics of both runs are saved")
+    elif stage in GPU_GB:
+        if recon_left:
+            add("work left", "ok", "; ".join(recon_left))
         gpu = p.gpu_total_gb()
         if gpu is None:
             add("GPU", "fail", "no CUDA GPU visible",
@@ -221,7 +232,7 @@ def run_checks(ws, cfg, stage: str, probes: Probes | None = None,
             ok = gpu >= GPU_GB[stage] - 0.5   # a "16 GB" card reports ~15 GB
             add("GPU", "ok" if ok else "fail", f"{gpu:.1f} GB, ~{GPU_GB[stage]} GB needed",
                 "" if ok else "Use a GPU with more memory.")
-    if stage == "recon-category" and not skip_clip_metric:
+    if stage == "recon-category" and not skip_clip_metric and not nothing_to_compute:
         ram = p.ram_total_gb()
         need_ram = RAM_GB["recon-category-clip"]
         if ram is not None and ram < need_ram:
@@ -246,6 +257,45 @@ def run_checks(ws, cfg, stage: str, probes: Probes | None = None,
     # -- inputs of this stage ---------------------------------------------------------
     out.extend(_input_checks(ws, cfg, stage, baseline_tag, only_runs))
     return out
+
+
+LIGHT_IMAGE_METRICS = ("pixcorr", "ssim", "alexnet2", "alexnet5", "inception", "effnet",
+                       "swav")
+
+
+def recon_work_left(ws, cfg, baseline_tag: str = "1sess",
+                    skip_clip_metric: bool = False) -> list[str] | None:
+    """What `recon-category` (all category test images) would still compute.
+
+    [] = nothing: both runs have saved metrics for exactly these images, so the stage
+    only prints and draws. None = cannot tell (e.g. no selection record yet); treated
+    as work left. Reads only the small metric files, never the reconstructions."""
+    if not getattr(cfg, "train_set", None):
+        return None
+    try:
+        from .trainsets import selection_path
+        sel = read_json(selection_path(ws, cfg.subj, cfg.data_tag)) or {}
+        ids = np.sort(np.asarray(sel["category_test_image_ids"], dtype=np.int64))
+    except Exception:
+        return None
+    wanted = set(LIGHT_IMAGE_METRICS) | (set() if skip_clip_metric else {"clip"})
+    arm, left = cfg.arms[0].name, []
+    for t in (cfg.data_tag, baseline_tag):
+        run_dir = ws["runs"] / f"subj{cfg.subj:02d}_{t}_{arm}_seed0"
+        have: set[str] = set()
+        for f in sorted(run_dir.glob("recon_metrics_*.npz")):
+            try:
+                with np.load(f) as z:
+                    if np.array_equal(np.asarray(z["image_ids"]), ids):
+                        have |= {k for k in z.files if k != "image_ids"}
+            except Exception:     # truncated: counts as missing
+                continue
+        missing = wanted - have
+        if missing:
+            what = ("decode + score" if not have and not any(run_dir.glob("reconstructions_*.pt"))
+                    else "score " + ", ".join(sorted(missing)))
+            left.append(f"{run_dir.name}: {what}")
+    return left
 
 
 def _input_checks(ws, cfg, stage: str, baseline_tag: str,

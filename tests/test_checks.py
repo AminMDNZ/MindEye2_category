@@ -166,6 +166,60 @@ def test_predict_needs_finished_training(ws):
     assert all(x.name != f"trained subj01_{TAG}_lora_r16_seed1" for x in c)
 
 
+def _save_recon_metrics(ws, tag, ids, metrics, name="recon_metrics_animal-only-test.npz"):
+    run_dir = ws["runs"] / f"subj01_{tag}_lora_r16_seed0"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    np.savez(run_dir / name, image_ids=np.asarray(ids),
+             **{m: np.zeros(len(ids)) for m in metrics})
+
+
+def test_recon_with_everything_saved_needs_no_gpu(ws, monkeypatch):
+    # the case that stopped a finished run on a CPU runtime: all decoded and scored
+    monkeypatch.setattr(K, "_predictions_ok", lambda ws, run: True)
+    write_assets(ws)
+    np.save(ws["data"] / "subj01_coco_idx_1sess.npy", np.arange(5))
+    ids = [7, 3, 11]
+    (ws["data"] / f"subj01_{TAG}_selection.json").write_text(
+        json.dumps({"category_test_image_ids": ids}))
+    nogpu = probes(gpu_total_gb=lambda: None, ram_total_gb=lambda: 12.7,
+                   disk_free_gb=lambda p: 10.0)
+
+    # nothing saved yet: a GPU and the decoder download are required
+    c = K.run_checks(ws, cfg(), "recon-category", nogpu, skip_clip_metric=True)
+    assert status(c, "GPU") == "fail" and status(c, "disk space") == "fail"
+    assert "decode + score" in next(x for x in c if x.name == "work left").detail
+
+    # only one run scored: still needs the GPU
+    _save_recon_metrics(ws, TAG, sorted(ids), K.LIGHT_IMAGE_METRICS)
+    c = K.run_checks(ws, cfg(), "recon-category", nogpu, skip_clip_metric=True)
+    assert status(c, "GPU") == "fail"
+
+    # both runs scored (light metrics): no GPU, no decoder, ready
+    _save_recon_metrics(ws, "1sess", sorted(ids), K.LIGHT_IMAGE_METRICS)
+    c = K.run_checks(ws, cfg(), "recon-category", nogpu, skip_clip_metric=True)
+    assert status(c, "GPU") == "ok" and status(c, "disk space") == "ok"
+    assert not any(x.status == "fail" for x in c)
+
+    # ...but the CLIP metric is still to do when it is not skipped
+    c = K.run_checks(ws, cfg(), "recon-category", nogpu)
+    assert status(c, "GPU") == "fail"
+    assert "score clip" in next(x for x in c if x.name == "work left").detail
+
+
+def test_recon_metrics_of_other_images_do_not_count(ws, monkeypatch):
+    monkeypatch.setattr(K, "_predictions_ok", lambda ws, run: True)
+    write_assets(ws)
+    (ws["data"] / f"subj01_{TAG}_selection.json").write_text(
+        json.dumps({"category_test_image_ids": [1, 2, 3]}))
+    for t in (TAG, "1sess"):
+        _save_recon_metrics(ws, t, [1, 2], K.LIGHT_IMAGE_METRICS)   # a 2-image quick look
+    left = K.recon_work_left(ws, cfg(), skip_clip_metric=True)
+    assert len(left) == 2
+    bad = ws["runs"] / f"subj01_{TAG}_lora_r16_seed0" / "recon_metrics_x.npz"
+    bad.write_bytes(b"truncated")                                   # unfinished upload
+    assert len(K.recon_work_left(ws, cfg(), skip_clip_metric=True)) == 2
+
+
 def test_compare_needs_both_runs_scored(ws, monkeypatch):
     monkeypatch.setattr(K, "_predictions_ok", lambda ws, run: True)
     write_assets(ws)

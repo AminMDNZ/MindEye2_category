@@ -222,6 +222,13 @@ def cmd_precompute(args):
     from .embeddings import embedding_stats, precompute_embeddings
 
     meta = load_asset_meta(ws, cfg.subj, cfg.data_tag)
+    emb_path = _emb_path(ws, cfg)
+    if not args.force and not emb_path.exists():
+        from .reuse import embedding_donors, reuse_embeddings
+
+        files = {k: ws["data"] / Path(v).name for k, v in meta["files"].items()}
+        reuse_embeddings(files["images"], files["image_index"], emb_path,
+                         embedding_donors(ws["data"], cfg.subj, cfg.data_tag))
     out = precompute_embeddings(
         images_path=meta["files"]["images"],
         out_path=_emb_path(ws, cfg),
