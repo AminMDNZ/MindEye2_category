@@ -531,6 +531,92 @@ def cmd_recon_category(args):
     print(format_recon_result(res))
 
 
+def cmd_score_pool(args):
+    """Active learning, step 1: score every training image of the subject with an
+    already fine-tuned model (default: the session-1 run). GPU, ~45-60 min, resumable.
+    Run it with the `active` config; its `assets` stage then picks the hardest images."""
+    ws, cfg = _ws(args), _cfg(args)
+    _preflight(args, ws, cfg, "score-pool")
+    from .active import load_scores, score_pool, summarise_scores
+    from .trainsets import TrainSetSpec
+
+    spec = TrainSetSpec.from_dict(cfg.train_set or {})
+    path = score_pool(ws, cfg, scorer=spec.scorer, chunk=args.chunk,
+                      max_images=args.max_images, remote_images=args.remote_images,
+                      force=args.force, device=_device())
+    d = load_scores(path)
+    print(summarise_scores(d, spec.n_images))
+    if args.max_images:
+        print(f"(test run on {args.max_images} images; the full run is without "
+              f"--max_images and is what `assets` uses)")
+
+
+def cmd_score_betas(args):
+    """Choosing betas by the betas themselves, step 1: reliability and compressed
+    position of every beta of every training image (CPU, ~10-20 min, ~6 GB RAM).
+    Shared by all `betas` configs; their `assets` stage then picks the betas."""
+    ws, cfg = _ws(args), _cfg(args)
+    _preflight(args, ws, cfg, "score-betas")
+    from .betas import beta_scores_path, load_beta_scores, score_betas
+
+    score_betas(ws, cfg.subj, force=args.force)
+    d = load_beta_scores(beta_scores_path(ws, cfg.subj))
+    rel = d["reliability"]
+    print(f"{rel.size} betas of {len(d['image_ids'])} images; reliability median "
+          f"{float(np.median(rel)):.3f}; {d['features'].shape[-1]} components explain "
+          f"{100 * float(d['explained'].sum()):.1f}% of the variance")
+
+
+def cmd_smoke_select(args):
+    """Build every experiment's training set with only a few images, on the real data,
+    and check it (minutes, CPU, writes nothing). See smoke.py."""
+    ws = setup_environment(args.root, use_drive=not args.no_drive)
+    from .active import load_scores, scores_path
+    from .smoke import EXPERIMENT_CONFIGS, format_smoke, smoke_select
+
+    names = args.configs or list(EXPERIMENT_CONFIGS)
+    paths = [n if n.endswith(".yaml") else f"configs/{n}.yaml" for n in names]
+    pool_scores = load_scores(scores_path(ws, 1, "1sess"))
+    if pool_scores is None or not pool_scores["complete"]:
+        pool_scores = load_scores(scores_path(ws, 1, "1sess", args.pool_scores_n))
+        if pool_scores is not None:
+            print(f"(active 'hardest' configs use the {args.pool_scores_n}-image quick-test "
+                  f"scores)\n")
+    results = smoke_select(ws, paths, n=args.n, pool_scores=pool_scores)
+    print(format_smoke(results))
+    if any(p for _, _, p, _ in results):
+        raise SystemExit(1)
+
+
+def cmd_recon_sets(args):
+    """Reconstruct the two fixed image sets (animal, variety) for this config's run and
+    score them with all 8 image metrics (see allruns.py). GPU; ~30 s per image to decode;
+    reuses saved reconstructions; resumable per set."""
+    ws, cfg = _ws(args), _cfg(args)
+    from .allruns import recon_sets
+
+    res = recon_sets(ws, cfg, n_animal=args.n_animal, n_variety=args.n_variety,
+                     num_steps=args.num_steps, device=_device(),
+                     skip_clip=args.skip_clip_metric, force=args.force)
+    for name, m in res["sets"].items():
+        print(f"{res['run']} · {name}: " + ", ".join(f"{k} {v:.3f}" for k, v in sorted(m.items())))
+
+
+def cmd_compare_all(args):
+    """Every finished run in one table vs session 1, plus one reconstruction figure per
+    image set (CPU, minutes)."""
+    ws = setup_environment(args.root, use_drive=not args.no_drive)
+    from .allruns import compare_all, format_compare_all, registered_runs
+
+    runs = registered_runs(extra=args.extra_configs)
+    if args.only:
+        keep = set(args.only)
+        runs = [r for r in runs if (r[0] is not None and str(r[0]) in keep) or r[1] in keep
+                or r[2].stem in keep]
+    res = compare_all(ws, runs, n_animal=args.n_animal, n_variety=args.n_variety)
+    print(format_compare_all(res))
+
+
 def cmd_check(args):
     """Check everything a stage needs before starting it (see checks.py)."""
     ws, cfg = _ws(args), _cfg(args)
@@ -909,10 +995,57 @@ def build_parser() -> argparse.ArgumentParser:
                           "tower); the other seven are still computed")
     rcc.set_defaults(func=cmd_recon_category)
 
+    sp = add("score-pool", help="active learning: score every training image with an "
+                                "already fine-tuned model (GPU, ~45-60 min, resumable)")
+    sp.add_argument("--chunk", type=int, default=1000,
+                    help="images ranked against each other (~1000-way identification)")
+    sp.add_argument("--max_images", type=int, default=None,
+                    help="quick test on this many images (saved separately, not used "
+                         "for selection)")
+    sp.add_argument("--remote_images", action="store_true",
+                    help="stream images instead of downloading the 23 GB image file")
+    sp.add_argument("--force", action="store_true", help="score again from scratch")
+    sp.add_argument("--skip_check", action="store_true", help="start without the checks")
+    sp.set_defaults(func=cmd_score_pool)
+
+    sb = add("score-betas", help="reliability and position of every beta (CPU, "
+                                 "~10-20 min); needed by the `betas` configs")
+    sb.add_argument("--force", action="store_true", help="compute again")
+    sb.add_argument("--skip_check", action="store_true", help="start without the checks")
+    sb.set_defaults(func=cmd_score_betas)
+
+    ss = add("smoke-select", help="build every experiment's training set with a few "
+                                  "images and check it (minutes; writes nothing)")
+    ss.add_argument("--configs", nargs="*", default=None,
+                    help="config names or paths (default: all experiments)")
+    ss.add_argument("--n", type=int, default=24, help="images per training set")
+    ss.add_argument("--pool_scores_n", type=int, default=600,
+                    help="use the score-pool quick test of this size if the full scores "
+                         "are not there yet")
+    ss.set_defaults(func=cmd_smoke_select)
+
+    rs = add("recon-sets", help="reconstruct + score the animal and variety image sets "
+                                "for this config's run (GPU)")
+    rs.add_argument("--n_animal", type=int, default=24)
+    rs.add_argument("--n_variety", type=int, default=24)
+    rs.add_argument("--num_steps", type=int, default=38)
+    rs.add_argument("--skip_clip_metric", action="store_true")
+    rs.add_argument("--force", action="store_true")
+    rs.set_defaults(func=cmd_recon_sets)
+
+    ca = add("compare-all", help="all finished runs in one table vs session 1 (CPU)")
+    ca.add_argument("--n_animal", type=int, default=24)
+    ca.add_argument("--n_variety", type=int, default=24)
+    ca.add_argument("--extra_configs", nargs="*", default=None,
+                    help="also include these configs (e.g. smoke_betas)")
+    ca.add_argument("--only", nargs="*", default=None,
+                    help="only these runs (numbers, labels or config names)")
+    ca.set_defaults(func=cmd_compare_all)
+
     ck = add("check", help="check everything a stage needs, before starting it")
     ck.add_argument("--stage", default=None,
-                    choices=["assets", "precompute", "train", "predict", "evaluate",
-                             "compare-category", "recon-category"],
+                    choices=["score-pool", "score-betas", "assets", "precompute", "train", "predict",
+                             "evaluate", "compare-category", "recon-category"],
                     help="stage to check (default: the next unfinished one)")
     ck.add_argument("--baseline_tag", default="1sess")
     ck.add_argument("--skip_clip_metric", action="store_true")
@@ -1016,7 +1149,10 @@ def main(argv=None):
                           ("min_test", 100), ("rule", "dominant"), ("category", None),
                           ("baseline_tag", "1sess"), ("arm_name", None), ("compare_seed", 0),
                           ("no_within", False), ("skip_check", False),
-                          ("skip_clip_metric", False), ("stage", None)]:
+                          ("skip_clip_metric", False), ("stage", None),
+                          ("chunk", 1000), ("max_images", None), ("remote_images", False),
+                          ("n_animal", 24), ("n_variety", 24), ("extra_configs", None),
+                          ("only", None)]:
         if not hasattr(args, name):
             setattr(args, name, default)
     args.func(args)

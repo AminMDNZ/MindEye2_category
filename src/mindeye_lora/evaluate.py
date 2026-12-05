@@ -513,10 +513,13 @@ class ImageMetricSuite:
 
     @torch.no_grad()
     def __call__(self, recons: torch.Tensor, targets: torch.Tensor, batch: int = 32,
-                 skip: tuple = ()) -> dict:
-        """recons/targets: [N, 3, H, W] float in [0, 1]. `skip` names metrics to leave out."""
-        recons = recons.clamp(0, 1)
-        targets = targets.clamp(0, 1)
+                 skip: tuple = (), clamp: bool = True) -> dict:
+        """recons/targets: [N, 3, H, W] float in [0, 1]. `skip` names metrics to leave out.
+        `clamp=False` when the images were already clamped (and resized) by the caller:
+        clamping again after a resize would change them slightly."""
+        if clamp:
+            recons = recons.clamp(0, 1)
+            targets = targets.clamp(0, 1)
         out: dict[str, np.ndarray] = {}
         if "pixcorr" not in skip:
             out["pixcorr"] = self._pixcorr(recons, targets)

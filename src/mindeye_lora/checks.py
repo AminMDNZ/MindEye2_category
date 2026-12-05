@@ -34,13 +34,15 @@ import numpy as np
 from .utils import read_json
 
 GB = 1024 ** 3
-STAGES = ("assets", "precompute", "train", "predict", "evaluate", "compare-category",
-          "recon-category")
+STAGES = ("score-pool", "score-betas", "assets", "precompute", "train", "predict", "evaluate",
+          "compare-category", "recon-category")
 
 # Needs per stage, measured in this project (T4, 12.7 GB Colab RAM) plus headroom.
-GPU_GB = {"precompute": 8, "train": 10, "predict": 8, "evaluate": 4, "recon-category": 12}
-RAM_GB = {"recon-category-clip": 16}
-DISK_GB = {"assets": 8, "precompute": 3, "train": 1, "predict": 3, "recon-category": 2}
+GPU_GB = {"precompute": 8, "train": 10, "predict": 8, "evaluate": 4, "recon-category": 12,
+          "score-pool": 12}
+RAM_GB = {"recon-category-clip": 16, "score-betas": 8}
+DISK_GB = {"assets": 8, "precompute": 3, "train": 1, "predict": 3, "recon-category": 2,
+           "score-pool": 1, "score-betas": 1}
 DECODER_DOWNLOAD_GB = 30   # 18 GB download + ~9 GB fp16 shards while both exist
 CLIP_MODEL_GB = 11         # bigG weights in the HF cache, if not cached yet
 
@@ -154,6 +156,10 @@ def next_stage(ws, cfg) -> str:
 
     tag = cfg.data_tag
     if not asset_meta_path(ws, cfg.subj, tag).exists():
+        if _needs_scores(cfg) and _scores_state(ws, cfg)[0] != "ok":
+            return "score-pool"
+        if _needs_beta_scores(cfg) and not _beta_scores_ok(ws, cfg):
+            return "score-betas"
         return "assets"
     if not (ws["data"] / f"subj{cfg.subj:02d}_clip_{tag}.npy").exists():
         return "precompute"
@@ -232,6 +238,13 @@ def run_checks(ws, cfg, stage: str, probes: Probes | None = None,
             ok = gpu >= GPU_GB[stage] - 0.5   # a "16 GB" card reports ~15 GB
             add("GPU", "ok" if ok else "fail", f"{gpu:.1f} GB, ~{GPU_GB[stage]} GB needed",
                 "" if ok else "Use a GPU with more memory.")
+    if stage == "score-betas":
+        ram = p.ram_total_gb()
+        need_ram = RAM_GB["score-betas"]
+        ok = ram is None or ram >= need_ram
+        add("RAM", "ok" if ok else "fail",
+            f"{ram:.1f} GB, ~{need_ram} GB needed" if ram else "unknown (not Linux)",
+            "" if ok else "Use a machine with more RAM (all ~27,000 betas are read).")
     if stage == "recon-category" and not skip_clip_metric and not nothing_to_compute:
         ram = p.ram_total_gb()
         need_ram = RAM_GB["recon-category-clip"]
@@ -246,7 +259,9 @@ def run_checks(ws, cfg, stage: str, probes: Probes | None = None,
     # -- packages ---------------------------------------------------------------------
     pkgs = {"assets": ["h5py", "huggingface_hub"], "precompute": ["torch", "open_clip"],
             "train": ["torch"], "predict": ["torch"], "evaluate": ["torch"],
-            "recon-category": ["torch", "open_clip"]}.get(stage, [])
+            "recon-category": ["torch", "open_clip"],
+            "score-pool": ["torch", "open_clip", "h5py", "huggingface_hub"],
+            "score-betas": ["h5py", "huggingface_hub"]}.get(stage, [])
     if stage == "train" and str(getattr(cfg, "optimizer", "")).endswith("8bit"):
         pkgs.append("bitsandbytes")
     for name in pkgs:
@@ -298,6 +313,34 @@ def recon_work_left(ws, cfg, baseline_tag: str = "1sess",
     return left
 
 
+def _needs_scores(cfg) -> bool:
+    ts = getattr(cfg, "train_set", None) or {}
+    return ts.get("kind") == "active" and ts.get("strategy", "hardest") == "hardest"
+
+
+def _needs_beta_scores(cfg) -> bool:
+    return (getattr(cfg, "train_set", None) or {}).get("kind") == "betas"
+
+
+def _beta_scores_ok(ws, cfg) -> bool:
+    from .betas import beta_scores_path, load_beta_scores
+
+    return load_beta_scores(beta_scores_path(ws, cfg.subj)) is not None
+
+
+def _scores_state(ws, cfg) -> tuple[str, str]:
+    """('ok' | 'partial' | 'missing', detail) of the pool scores this config needs."""
+    from .active import load_scores, scores_path
+
+    scorer = (cfg.train_set or {}).get("scorer", "1sess")
+    d = load_scores(scores_path(ws, cfg.subj, scorer))
+    if d is None:
+        return "missing", ""
+    if d["complete"]:
+        return "ok", ""
+    return "partial", f"{d['done_chunks']}/{d['total_chunks']} chunks"
+
+
 def _input_checks(ws, cfg, stage: str, baseline_tag: str,
                   only_runs: list[str] | None = None) -> list[Check]:
     from .assets import asset_meta_path
@@ -307,8 +350,45 @@ def _input_checks(ws, cfg, stage: str, baseline_tag: str,
     tag, subj = cfg.data_tag, cfg.subj
     meta_path = asset_meta_path(ws, subj, tag)
 
+    if stage == "score-pool":
+        if not _needs_scores(cfg):
+            add("config", "fail", "not an active-learning config (kind: active, "
+                "strategy: hardest)", "Use configs/active_hard_688.yaml.")
+            return out
+        from .trainsets import TrainSetSpec
+
+        spec = TrainSetSpec.from_dict(cfg.train_set)
+        ok, why = _json_ok(asset_meta_path(ws, subj, spec.scorer))
+        add(f"scorer assets ({spec.scorer})", "ok" if ok else "fail", why or "found",
+            "" if ok else f"Run `assets` for the {spec.scorer} config (configs/main.yaml).")
+        arm = cfg.arms[0]
+        run = f"subj{subj:02d}_{spec.scorer}_{arm.name}_seed0"
+        w = ws["runs"] / run / ("weights_full.pt" if arm.mode == "full" else "adapter.pt")
+        add("scorer model", "ok" if w.is_file() else "fail",
+            run if w.is_file() else f"{run}: no {w.name}",
+            "" if w.is_file() else "Train that run first (configs/main.yaml).")
+        state, detail = _scores_state(ws, cfg)
+        add("pool scores", "ok", {"ok": "already complete (nothing to do)",
+                                  "partial": f"partly done ({detail}); will resume",
+                                  "missing": "not started"}[state])
+        return out
+
+    if stage == "score-betas":
+        ok = _beta_scores_ok(ws, cfg)
+        add("beta scores", "ok", "already computed (nothing to do)" if ok else "not computed yet")
+        return out
+
     if stage == "assets":
         add("training set", "ok", cfg.train_set_description())
+        if _needs_beta_scores(cfg):
+            ok = _beta_scores_ok(ws, cfg)
+            add("beta scores", "ok" if ok else "fail", "computed" if ok else "missing",
+                "" if ok else "Run `score-betas` with this config first.")
+        if _needs_scores(cfg):
+            state, detail = _scores_state(ws, cfg)
+            add("pool scores", "ok" if state == "ok" else "fail",
+                "complete" if state == "ok" else (detail or "missing"),
+                "" if state == "ok" else "Run `score-pool` with this config first.")
         return out
 
     ok, why = _json_ok(meta_path)

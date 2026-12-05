@@ -270,3 +270,84 @@ def test_smoke_config_is_group0_made_tiny():
     assert sm == g0                                   # everything else identical
     assert TS.TrainSetSpec.from_dict(yaml.safe_load(
         open("configs/smoke_repeats.yaml"))["train_set"]).tag == "cat-animal-only-24-all-s0-of700g0"
+
+
+# -- balanced: about equal numbers from every category ----------------------------------
+BAL = TS.TrainSetSpec(kind="balanced", category="animal", rule="only", n_images=10)
+
+
+def test_balanced_tag_ignores_the_reported_category():
+    assert BAL.tag == "bal-dominant-10-first-s0"
+    assert TS.TrainSetSpec(kind="balanced", category="food", n_images=10).tag == BAL.tag
+    assert "about equal numbers" in BAL.describe()
+    with pytest.raises(ValueError):
+        TS.TrainSetSpec.from_dict({"kind": "balanced", "subset_of": 20})
+
+
+def test_balanced_takes_equal_numbers_by_dominant_category():
+    t = object_table()
+    behav, info = TS.select_category_trials(pool(), t, BAL)
+    chosen = behav[:, 0].astype(int)
+    dominant = TS.memberships(t)["dominant"]
+    assert len(set(chosen)) == 10 and not set(chosen) & set(TEST_IDS)
+    assert dominant[chosen, 0].sum() == 5 and dominant[chosen, 1].sum() == 5
+    assert not np.isin(chosen, range(40, 50)).any()          # no-object images never used
+    assert info["images_per_category"] == {"person": 5, "animal": 5}
+    # the animal-only test images are still the ones reported, like the category runs
+    assert info["category_test_image_ids"] == [5, 6]
+    again = TS.select_category_trials(pool(), t, BAL)[0]     # deterministic
+    assert np.array_equal(again, behav)
+
+
+def test_balanced_all_viewings_and_too_many():
+    t = object_table()
+    behav, _ = TS.select_category_trials(
+        pool(), t, TS.TrainSetSpec(kind="balanced", n_images=36, viewing="all"))
+    assert behav.shape[0] == 36 * 3                          # every non-test image x3
+    with pytest.raises(ValueError, match="need 37"):
+        TS.select_category_trials(pool(), t, TS.TrainSetSpec(kind="balanced", n_images=37))
+
+
+@pytest.mark.parametrize("available, n, expected_total_per", [
+    ([100, 100, 100], 9, [3, 3, 3]),
+    ([2, 100, 100], 12, [2, 5, 5]),          # short category gives all it has
+    ([1, 3, 100, 100], 40, [1, 3, 18, 18]),  # repeatedly
+])
+def test_balanced_quota(available, n, expected_total_per):
+    q = TS.balanced_quota(np.array(available), n, np.random.default_rng(0))
+    assert q.tolist() == expected_total_per and q.sum() == n
+
+
+def test_balanced_quota_remainder_is_at_most_one_apart():
+    q = TS.balanced_quota(np.full(12, 500), 688, np.random.default_rng(0))
+    assert q.sum() == 688 and q.max() - q.min() == 1         # 57 or 58 each
+
+
+def test_balanced_config_is_the_animal_config_with_another_train_set():
+    import yaml
+
+    a = yaml.safe_load(open("configs/category_animal.yaml"))
+    b = yaml.safe_load(open("configs/balanced_688.yaml"))
+    spec = TS.TrainSetSpec.from_dict(b["train_set"])
+    assert spec.tag == "bal-dominant-688-first-s0"
+    assert (spec.category, spec.rule) == ("animal", "only")     # same reported test images
+    for d in (a, b):
+        d.pop("train_set")
+        for arm in d["arms"]:
+            arm.pop("label", None)
+    assert a == b
+
+
+@pytest.mark.parametrize("name, tag", [("active_hard_688", "al-hardest-688-first-1sess-s0"),
+                                       ("active_random_688", "al-random-688-first-1sess-s0")])
+def test_active_configs_differ_from_balanced_only_in_train_set(name, tag):
+    import yaml
+
+    a = yaml.safe_load(open(f"configs/{name}.yaml"))
+    b = yaml.safe_load(open("configs/balanced_688.yaml"))
+    assert TS.TrainSetSpec.from_dict(a["train_set"]).tag == tag
+    for d in (a, b):
+        d.pop("train_set")
+        for arm in d["arms"]:
+            arm.pop("label", None)
+    assert a == b

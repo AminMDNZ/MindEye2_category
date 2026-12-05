@@ -208,6 +208,52 @@ the effect of repeats alone, and the two groups with each other to see how much 
 on which images were picked. Reconstruction files are named by the test images they
 hold, so baselines that were already decoded are reused.
 
+**Balanced (`configs/balanced_688.yaml`, `kind: balanced`).** 688 different images
+(session 1's trial count), about equal numbers from each of the 12 supercategories,
+counting each image under its dominant category so the groups never overlap. A category
+with too few images gives all it has and the rest is shared out (`balanced_quota`).
+`category`/`rule` do not affect the selection; they name the test images reported
+separately (the 179 animal-only ones), so `compare-category` lines it up with the animal
+runs and with session 1. Tag: `bal-dominant-688-first-s0`; `assets` logs the images per
+category.
+
+**Active learning (`configs/active_hard_688.yaml`, `_random_688`; `kind: active`).**
+`score-pool` runs an already fine-tuned model (the session-1 LoRA run) over every
+training image seen 3 times (~9,000; betas averaged per image and z-scored with the
+scorer's own training statistics), and records per image where the true image ranks
+among ~1,000 when the prediction is compared with all their CLIP targets, plus the
+cosine. CLIP targets are computed per chunk on the GPU and discarded; only the scores are
+kept (`data/subj01_pool_scores_1sess.npz`, saved after every chunk, resumable). `assets`
+with `strategy: hardest` then takes the 688 lowest-ranked images (first viewing) and a
+fresh model is trained on them like any other run; `strategy: random` draws 688 from the
+same pool as the control. `score-pool --max_images 600` is a quick test, saved
+separately and never used for selection.
+
+**Choosing betas (`kind: betas`; `configs/betas_*_688.yaml`, `animal_betas_*_700.yaml`).**
+`score-betas` (CPU) reads every beta of every training image seen 3 times, z-scores each
+voxel over all of them, and saves per beta its reliability (correlation with the mean of
+the image's other two betas) and 256 principal-component scores
+(`data/subj01_beta_scores.npz`). Strategies, always one beta per image: `reliable` (the
+images whose best beta is most reliable), `diverse` (k-means into n groups; the beta
+nearest each centre, which covers the space without favouring noisy outliers the way
+farthest-point selection does), `reldiv` (diverse among betas at or above the median
+reliability). `within_category: true` restricts the pool to one category; the same flag
+works for `kind: active` (`animal_hardest_700`).
+
+**Mixed (`kind: mixed`, `configs/animal_mix75_700.yaml`).** `fraction` of the images from
+the category (random), the rest spread evenly over the other categories by dominant
+object, never an image that contains the category.
+
+**All runs (`recon-sets`, `compare-all`; allruns.py).** Two fixed test-image sets, the
+same for every run: `animal` (24 of the 179 animal-only test images, the subset
+`recon-category --n_images 24` uses) and `variety` (24 spread evenly over the 12
+categories). `recon-sets` decodes them for one run, reusing any saved reconstructions that
+contain them, and saves per-image metrics (all 8; CLIP computed on 224 px copies so the
+full-size images are not held while its tower loads, which is what used to exhaust
+Colab's RAM) and 128 px thumbnails. `compare-all` reads every finished run (runs 0-14 in
+`RUNS`) and prints retrieval (animal / other / all test images) and image metrics, each
+against session 1 with a paired t-test, plus one figure per set.
+
 **Smoke test (`configs/smoke_repeats.yaml`).** Group 0 shrunk to 24 images x 3 viewings
 and 3 epochs, under its own tag; runs every stage of step 4 in ~20-30 min on a T4 to find
 bugs before the 3-hour run (notebook section 11, whose last cell deletes its files). Its

@@ -34,6 +34,14 @@ from .utils import log, read_json, write_json
 METRICS = ("two_way_clip", "cosine")
 
 
+NO_TRAIN_SET = (
+    "{stage} needs a config with a train_set, e.g. --config configs/category_animal.yaml. "
+    "If you used a variable such as $C or $G: after a runtime restart it is empty, so "
+    "no --config was passed. Run the cell that sets it (e.g. "
+    "C = \"--config configs/category_animal.yaml\") and try again."
+)
+
+
 def baseline_name(baseline_tag: str) -> str:
     """How a baseline is called in tables and figures."""
     return "session-1" if baseline_tag == "1sess" else baseline_tag
@@ -118,8 +126,7 @@ def run_comparison(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     from .trainsets import TrainSetSpec, selection_path
 
     if not cfg.train_set:
-        raise ValueError("compare-category needs a config with a train_set (e.g. "
-                         "configs/category_animal.yaml)")
+        raise ValueError(NO_TRAIN_SET.format(stage="compare-category"))
     arm = arm or cfg.arms[0].name
     spec = TrainSetSpec.from_dict(cfg.train_set)
     tag = cfg.data_tag
@@ -298,7 +305,7 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     from .trainsets import TrainSetSpec, selection_path
 
     if not cfg.train_set:
-        raise ValueError("recon-category needs a config with a train_set")
+        raise ValueError(NO_TRAIN_SET.format(stage="recon-category"))
     spec = TrainSetSpec.from_dict(cfg.train_set)
     arm = arm or cfg.arms[0].name
     tag = cfg.data_tag
@@ -386,6 +393,7 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
     light = ("pixcorr", "ssim", "alexnet2", "alexnet5", "inception", "effnet", "swav")
     suite = ImageMetricSuite(device=device)
     scores = {}
+    gt224 = None
     for stage, wanted in (("light", light), ("clip", ("clip",))):
         if stage == "clip" and skip_clip_metric:
             break
@@ -400,8 +408,19 @@ def recon_category(ws, cfg, baseline_tag: str = "1sess", arm: str | None = None,
             if not todo:
                 log.info("reusing saved %s metrics for %s", "/".join(wanted), run_dir.name)
                 continue
-            r = recons[label].float()
-            got = suite(r, gt, skip=tuple(m for m in light + ("clip",) if m not in todo))
+            skip = tuple(m for m in light + ("clip",) if m not in todo)
+            if stage == "clip":
+                # CLIP only sees 224 px: shrink first (its own resize), so full-size
+                # images are not held while its 2B-parameter tower loads (RAM, Colab)
+                from .allruns import shrink_for_clip
+
+                if gt224 is None:
+                    gt224 = shrink_for_clip(gt)
+                r = shrink_for_clip(recons[label])
+                got = suite(r, gt224, skip=skip, clamp=False)
+            else:
+                r = recons[label].float()
+                got = suite(r, gt, skip=skip)
             del r
             gc.collect()
             scores[label].update(got)

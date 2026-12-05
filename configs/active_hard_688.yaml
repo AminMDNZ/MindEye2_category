@@ -1,0 +1,80 @@
+# Active learning, strategy "hardest": 688 images chosen with the session-1 model.
+#
+# Step 1 (hardest only, GPU ~45-60 min, resumable): the session-1 LoRA model
+# (subj01_1sess_lora_r16_seed0) scores all ~9,000 training images of subject 1 (3 betas
+# averaged per image; where the true image ranks among ~1,000 when its prediction is
+# compared with their CLIP targets). Step 2: train a FRESH model, exactly like every other
+# run, on the first viewing of the 688 images it decodes worst.
+#
+#   python -m mindeye_lora.cli score-pool --config configs/active_hard_688.yaml
+#   python -m mindeye_lora.cli assets     --config configs/active_hard_688.yaml
+#   ... precompute, train, predict, evaluate, compare-category (as for the other runs)
+#
+# Identical to configs/balanced_688.yaml except the train_set block.
+
+subj: 1
+num_sessions: 1
+pretrain: multisubject_1024
+average_test_repeats: true
+zscore_voxels: true
+
+# The only change: WHICH trials are trained on. category/rule only name the test images
+# reported separately (the 179 animal-only ones), as in the other runs.
+train_set:
+  kind: active
+  strategy: hardest    # hardest | random
+  scorer: 1sess         # the session-1 run's model scores the pool
+  category: animal
+  rule: only
+  n_images: 688         # = session 1's trial count
+  viewing: first
+  selection_seed: 0
+
+use_prior: true
+blurry_recon: false
+upstream_ref: main
+clip_backend: open_clip
+
+epochs: 150
+# batch_size x grad_accum = 24, matching the paper's effective batch. Split this way
+# because the diffusion prior's attention allocates a [batch, 32 heads, 257, 257]
+# similarity matrix per layer, which OOMs a T4 at batch 24 regardless of arm.
+batch_size: 6
+grad_accum: 4
+lr: 3.0e-4            # paper's max_lr for full fine-tuning; PEFT arms override below
+weight_decay: 1.0e-2
+mixup_pct: 0.33
+prior_scale: 30.0
+clip_scale: 1.0
+max_grad_norm: 1.0
+precision: fp16
+# 8-bit moments are required for the full arm on a 16 GB card: at 729M parameters,
+# fp32 AdamW needs ~11.7 GB for params + grads + moments alone. Applied to EVERY arm,
+# since using it for one would confound the comparison with an optimiser change.
+optimizer: adamw8bit
+num_workers: 2
+warmup_pct: 0.02
+
+seeds: [0]            # start light; add 1 and 2 if the result is interesting
+eval_every: 10
+save_every_min: 10.0
+time_budget_min: 150   # stop cleanly before a free-tier session is reclaimed
+
+recon_decoder: none    # switch to sdxl_unclip once you have disk for the 18 GB decoder
+recon_n_images: 100
+recon_seed: 0
+qualitative_n: 8
+qualitative_arms: 3
+retrieval_fallback: true
+retrieval_k: 3
+
+
+arms:
+  # Same arm, settings and learning rate as lora_r16 in configs/main.yaml, so the result
+  # is compared with your existing session-1 run subj01_1sess_lora_r16_seed0.
+  - name: lora_r16
+    mode: lora
+    lora_r: 16
+    lora_alpha: 32
+    lr: 1.0e-3
+    label: "LoRA r=16 (active learning: hardest, 688 images)"
