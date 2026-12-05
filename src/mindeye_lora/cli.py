@@ -617,6 +617,14 @@ def cmd_compare_all(args):
     print(format_compare_all(res))
 
 
+def cmd_runs(args):
+    """Every run (0-14) and which of its stages are finished."""
+    ws = setup_environment(args.root, use_drive=not args.no_drive)
+    from .allruns import format_status, registered_runs, runs_status
+
+    print(format_status(runs_status(ws, registered_runs(extra=args.extra_configs))))
+
+
 def cmd_check(args):
     """Check everything a stage needs before starting it (see checks.py)."""
     ws, cfg = _ws(args), _cfg(args)
@@ -1041,6 +1049,10 @@ def build_parser() -> argparse.ArgumentParser:
     ca.add_argument("--only", nargs="*", default=None,
                     help="only these runs (numbers, labels or config names)")
     ca.set_defaults(func=cmd_compare_all)
+
+    ru = add("runs", help="every run and which of its stages are finished")
+    ru.add_argument("--extra_configs", nargs="*", default=None)
+    ru.set_defaults(func=cmd_runs)
 
     ck = add("check", help="check everything a stage needs, before starting it")
     ck.add_argument("--stage", default=None,

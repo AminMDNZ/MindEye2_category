@@ -285,3 +285,15 @@ def test_format_compare_all_and_figure(tmp_path):
         thumbs.append({"number": k, "label": f"run {k}", "thumbs": {"v": f}})
     out = R.figure_sets(thumbs, "v", tmp_path / "v.png")
     assert out.exists() and out.stat().st_size > 1000
+
+
+def test_runs_status_on_an_empty_workspace(tmp_path):
+    from mindeye_lora import allruns as R
+
+    ws = {k: tmp_path / k for k in ("data", "runs", "assets")}
+    for v in ws.values():
+        v.mkdir()
+    pytest.importorskip("torch")      # _predictions_ok imports the prediction store
+    rows = R.runs_status(ws, R.registered_runs())
+    assert len(rows) == 15 and not any(r["trained"] for r in rows)
+    assert "next" in R.format_status(rows)

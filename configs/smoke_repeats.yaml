@@ -5,7 +5,7 @@
 #   n_images 229 -> 24  (24 x 3 viewings = 72 trials, still all 3 viewings of each)
 #   epochs   150 -> 3,  eval_every 10 -> 3
 # Its own tag (cat-animal-only-24-all-s0-of700g0) keeps every file apart from the real
-# runs; the last cell of notebook section 11 deletes them afterwards.
+# runs; the clean-up cell of notebook section 2 deletes them afterwards.
 
 subj: 1
 num_sessions: 1

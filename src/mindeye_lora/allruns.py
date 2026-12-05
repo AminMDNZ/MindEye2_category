@@ -262,6 +262,51 @@ def recon_sets(ws, cfg, n_animal: int = 24, n_variety: int = 24, num_steps: int 
 
 
 # --------------------------------------------------------------------------------------
+# status of every run (CPU)
+# --------------------------------------------------------------------------------------
+def runs_status(ws, runs, n_animal: int = 24, n_variety: int = 24) -> list[dict]:
+    """Per run: which stages are finished, and the next one to run."""
+    from .assets import asset_meta_path
+    from .checks import _predictions_ok, _train_done, next_stage
+    from .config import load_config
+
+    names = set_names(n_animal, n_variety)
+    out = []
+    for num, label, path in runs:
+        if not Path(path).exists():
+            continue
+        cfg = load_config(path)
+        tag, run = run_of(cfg)
+        rd = ws["runs"] / run
+        st = {"number": num, "label": label, "config": Path(path).stem, "tag": tag,
+              "assets": asset_meta_path(ws, cfg.subj, tag).exists(),
+              "trained": _train_done(ws, run),
+              "predicted": (rd / "predictions" / "meta.json").exists() and _predictions_ok(ws, run),
+              "evaluated": (rd / "per_sample_metrics.npz").exists(),
+              "recon": all((rd / f"recon_metrics_{n}.npz").exists() for n in names.values())}
+        if cfg.train_set is None:
+            st["next"] = "done" if st["evaluated"] else "evaluate"
+        else:
+            nxt = next_stage(ws, cfg)
+            st["next"] = ("recon-sets" if nxt == "compare-category" and not st["recon"]
+                          else "done" if nxt == "compare-category" else nxt)
+        out.append(st)
+    return out
+
+
+def format_status(rows: list[dict]) -> str:
+    mark = lambda b: "yes" if b else " - "   # noqa: E731
+    lines = [f"  {'#':>2} {'run':18s} {'assets':>6s} {'trained':>7s} {'predict':>7s} "
+             f"{'eval':>5s} {'recon':>5s}   next", ""]
+    for r in rows:
+        num = "" if r["number"] is None else r["number"]
+        lines.append(f"  {num:>2} {r['label'][:18]:18s} {mark(r['assets']):>6s} "
+                     f"{mark(r['trained']):>7s} {mark(r['predicted']):>7s} "
+                     f"{mark(r['evaluated']):>5s} {mark(r['recon']):>5s}   {r['next']}")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------------------
 # compare-all (CPU)
 # --------------------------------------------------------------------------------------
 def _star(p: float) -> str:

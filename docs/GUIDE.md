@@ -256,7 +256,7 @@ against session 1 with a paired t-test, plus one figure per set.
 
 **Smoke test (`configs/smoke_repeats.yaml`).** Group 0 shrunk to 24 images x 3 viewings
 and 3 epochs, under its own tag; runs every stage of step 4 in ~20-30 min on a T4 to find
-bugs before the 3-hour run (notebook section 11, whose last cell deletes its files). Its
+bugs before the 3-hour run (run it like any config; the clean-up cell of notebook section 2 deletes its files). Its
 numbers mean nothing.
 
 **Reuse across training sets.** Every training set shares the 1,000 test images and their
