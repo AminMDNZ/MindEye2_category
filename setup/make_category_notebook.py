@@ -23,9 +23,9 @@ tested on the same 1,000 test images.
 2. Every session: run **section 0** (Setup).
 3. Section 1 shows what is finished. Section 3 runs one experiment: set `RUN`, then run
    its cells top to bottom. Every stage resumes where it stopped and skips what is done.
-4. At the end of every session: run the **last cell** (""" + ("copies the new results to Google Drive" if LOCAL else "makes sure everything reached Drive") + """).
+4. """ + ("At the very end: the **last cell** packs the results for upload." if LOCAL else "At the end of every session: run the **last cell** (makes sure everything reached Drive).") + """
 
-""" + ("Everything is saved in your local workspace and copied to Google Drive (`My Drive/mindeye2_lora`) with rclone." if LOCAL else "Everything is saved in `MyDrive/mindeye2_lora`.") + """ Stages check their inputs before starting
+""" + ("Everything is computed from scratch on this PC and saved in the local workspace; nothing connects to Google Drive. At the end, `bundle` packs the results into one zip that you copy to your own computer and upload to Drive.\n\n**Order on this PC:** section 0 → section 3 with `RUN = 0` (the baseline) → section 2 (smoke test) → section 3 with `RUN = 1, 2, 3, …` → section 4 → the last cell." if LOCAL else "Everything is saved in `MyDrive/mindeye2_lora`.") + """ Stages check their inputs before starting
 and stop with a clear message instead of failing after a long run.
 """)
 
@@ -36,7 +36,6 @@ import os
 # --- set these once ---------------------------------------------------------------
 os.environ["MINDEYE_LORA_ROOT"] = os.path.expanduser("~/mindeye2_lora")         # workspace, fast local disk
 os.environ["MINDEYE_LORA_CACHE"] = os.path.expanduser("~/.cache/mindeye_lora")  # model weights, big downloads
-os.environ["DRIVE_REMOTE"] = "gdrive:mindeye2_lora"   # rclone remote + folder on Google Drive
 REPO = os.path.expanduser("~/MindEye2_category")
 # ------------------------------------------------------------------------------------
 W = os.environ["MINDEYE_LORA_ROOT"]
@@ -48,11 +47,6 @@ if not os.path.isdir(f"{REPO}/.git"):
     code("""
 # once per machine (and after updates to the setup): packages; PyTorch with CUDA first
 !bash setup/local_setup.sh
-""")
-    code("""
-# copy your Google Drive workspace here (first time: everything, ~tens of GB; later:
-# only what changed). Needs rclone set up once: `rclone config`, remote "gdrive".
-!bash setup/drive_sync.sh pull
 """)
 else:
     code("""
@@ -120,11 +114,11 @@ S = "--config configs/smoke_betas.yaml"
 !python -m mindeye_lora.cli train $S
 !python -m mindeye_lora.cli predict $S --prior_timesteps 2
 !python -m mindeye_lora.cli evaluate $S
-!python -m mindeye_lora.cli compare-category $S --baseline_tag cat-animal-only-700-first-s0
+!python -m mindeye_lora.cli compare-category $S
 """)
 code("""
 !python -m mindeye_lora.cli recon-sets $S --n_animal 2 --n_variety 2
-!python -m mindeye_lora.cli recon-sets --config configs/main.yaml --n_animal 2 --n_variety 2
+!python -m mindeye_lora.cli recon-sets --config configs/session1_r16.yaml --n_animal 2 --n_variety 2
 !python -m mindeye_lora.cli compare-all --n_animal 2 --n_variety 2 --extra_configs smoke_betas
 from IPython.display import Image, display
 display(Image(f"{W}/results/all_runs/variety-test-n2.png"))
@@ -153,7 +147,7 @@ print("done (the beta scores and the 600-image pool scores are kept)")
 md("""
 ## 3 · Run one experiment
 
-Set `RUN` to the run's number (1-14) and run the cells below in order. Each cell skips
+Set `RUN` to the run's number (""" + ("0-14; start with 0, the baseline" if LOCAL else "1-14") + """) and run the cells below in order. Each cell skips
 what is already done, so after a disconnect: section 0, this first cell, then continue.
 
 * **train** takes ~2.5 h and stops cleanly at its time budget; if its last line does not
@@ -162,9 +156,10 @@ what is already done, so after a disconnect: section 0, this first cell, then co
   (`score-betas`, ~10-20 min); both are done once and shared.
 """)
 code("""
-RUN = 3          # <- the run to work on
+RUN = """ + ("0" if LOCAL else "3") + """          # <- the run to work on
 
 PLAN = {   # run: (config, what to compare it with besides session 1)
+    0: ("session1_r16", []),           # the baseline: train it first
     1: ("category_animal", []),
     2: ("category_animal_repeats_g0", ["cat-animal-only-700-first-s0"]),
     3: ("category_animal_repeats_g1", ["cat-animal-only-700-first-s0", "cat-animal-only-229-all-s0-of700g0"]),
@@ -207,10 +202,13 @@ code("""
 !python -m mindeye_lora.cli evaluate $X
 """)
 code("""
-# compare with session 1, then with its control(s)
-!python -m mindeye_lora.cli compare-category $X
-for ctrl in CONTROLS:
-    !python -m mindeye_lora.cli compare-category $X --baseline_tag {ctrl}
+# compare with session 1, then with its control(s) (run 0 is the baseline itself)
+if RUN == 0:
+    print("run 0 is the baseline: the other runs are compared with it")
+else:
+    !python -m mindeye_lora.cli compare-category $X
+    for ctrl in CONTROLS:
+        !python -m mindeye_lora.cli compare-category $X --baseline_tag {ctrl}
 """)
 code("""
 # reconstruct the animal + variety image sets, all 8 image metrics incl. CLIP (~25 min)
@@ -222,12 +220,13 @@ md("""
 
 Every finished run against session 1: retrieval on the animal / other / all test images
 and the 8 image metrics on the animal and variety sets (`*` = p < 0.05), plus one figure
-per image set with every run's reconstructions. Runs 0-2 were finished before
+per image set with every run's reconstructions.""" + ("" if LOCAL else """ Runs 0-2 were finished before
 `recon-sets` existed: the first cell adds their reconstructions (GPU, ~15-25 min each,
-once).
+once).""") + """
 """)
-code("""
-for c in ["main", "category_animal", "category_animal_repeats_g0"]:
+if not LOCAL:
+    code("""
+for c in ["session1_r16", "category_animal", "category_animal_repeats_g0"]:
     !python -m mindeye_lora.cli recon-sets --config configs/{c}.yaml
 """)
 code("""
@@ -250,11 +249,17 @@ code("# !python -m mindeye_lora.cli recon-category $X")
 
 if LOCAL:
     md("""
-## End of every session: copy the new results to Google Drive
+## At the end: pack the results and upload them from your own computer
 
-Adds and updates files on Drive, never deletes anything. Caches are skipped.
+`bundle` writes one zip next to the workspace (a few GB): every table and figure, and per
+run the trained adapter, scores and reconstruction thumbnails. It checks the zip after
+writing it. Copy the zip to your own computer (USB drive or network) and upload it at
+drive.google.com → New → File upload. Nothing here ever connects to your Drive.
+
+The full workspace (~120 GB, mostly re-creatable data) stays on this PC; keep it until the
+upload is done.
 """)
-    code("!bash setup/drive_sync.sh push")
+    code("!python -m mindeye_lora.cli bundle")
 else:
     md("""
 ## End of every session: make sure everything reached Drive

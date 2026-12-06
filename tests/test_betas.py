@@ -297,3 +297,45 @@ def test_runs_status_on_an_empty_workspace(tmp_path):
     rows = R.runs_status(ws, R.registered_runs())
     assert len(rows) == 15 and not any(r["trained"] for r in rows)
     assert "next" in R.format_status(rows)
+
+
+def test_bundle_takes_results_and_small_run_files_only(tmp_path):
+    import zipfile
+
+    from mindeye_lora import bundle as BU
+
+    root = tmp_path / "mindeye2_lora"
+    files = {
+        "results/all_runs/variety-test-n24.png": True,
+        "results/cat-x/category_comparison.json": True,
+        "runs/subj01_1sess_lora_r16_seed0/adapter.pt": True,
+        "runs/subj01_1sess_lora_r16_seed0/result.json": True,
+        "runs/subj01_1sess_lora_r16_seed0/per_sample_metrics.npz": True,
+        "runs/subj01_1sess_lora_r16_seed0/recon_metrics_variety-test-n24.npz": True,
+        "runs/subj01_1sess_lora_r16_seed0/recon_thumbs_variety-test-n24.npz": True,
+        "runs/subj01_1sess_lora_r16_seed0/predictions/target.npy": False,
+        "runs/subj01_1sess_lora_r16_seed0/reconstructions_variety-test-n24.pt": False,
+        "runs/subj01_1sess_lora_r16_seed0/state.pt": False,
+        "data/subj01_cat-x_selection.json": True,
+        "data/subj01_beta_scores.npz": True,
+        "data/subj01_clip_1sess.npy": False,
+        "data/subj01_voxels_1sess.npy": False,
+        "cache/huggingface/x.bin": False,
+        "results/x.tmp": False,
+    }
+    for rel in files:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * 10)
+    out, n = BU.make_bundle(root, tmp_path / "b.zip")
+    names = {x.split("/", 1)[1] for x in zipfile.ZipFile(out).namelist()}
+    assert names == {k for k, v in files.items() if v} and n == len(names)
+
+
+def test_run0_config_is_mains_r16_arm():
+    main = yaml.safe_load(open("configs/main.yaml"))
+    s1 = yaml.safe_load(open("configs/session1_r16.yaml"))
+    r16 = [a for a in main.pop("arms") if a["name"] == "lora_r16"]
+    assert s1.pop("arms") == r16 and s1["seeds"] == [0]
+    main["seeds"] = [0]
+    assert s1 == main

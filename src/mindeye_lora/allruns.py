@@ -35,7 +35,7 @@ from .utils import log, write_json
 
 # (number, short label, config). Run 0 is the published session-1 run.
 RUNS = (
-    (0, "session-1", "main"),
+    (0, "session-1", "session1_r16"),   # = the r16 seed-0 run of configs/main.yaml
     (1, "animal 700x1", "category_animal"),
     (2, "animal g0 229x3", "category_animal_repeats_g0"),
     (3, "animal g1 229x3", "category_animal_repeats_g1"),
@@ -284,12 +284,10 @@ def runs_status(ws, runs, n_animal: int = 24, n_variety: int = 24) -> list[dict]
               "predicted": (rd / "predictions" / "meta.json").exists() and _predictions_ok(ws, run),
               "evaluated": (rd / "per_sample_metrics.npz").exists(),
               "recon": all((rd / f"recon_metrics_{n}.npz").exists() for n in names.values())}
-        if cfg.train_set is None:
-            st["next"] = "done" if st["evaluated"] else "evaluate"
-        else:
-            nxt = next_stage(ws, cfg)
-            st["next"] = ("recon-sets" if nxt == "compare-category" and not st["recon"]
-                          else "done" if nxt == "compare-category" else nxt)
+        nxt = next_stage(ws, cfg)
+        finished = nxt == "compare-category" or (cfg.train_set is None and st["evaluated"])
+        st["next"] = ("recon-sets" if finished and not st["recon"]
+                      else "done" if finished else nxt)
         out.append(st)
     return out
 

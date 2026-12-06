@@ -5,6 +5,10 @@
 #
 #   bash setup/drive_sync.sh pull   # Drive -> this PC (before working here)
 #   bash setup/drive_sync.sh push   # this PC -> Drive (after each stage / at the end)
+#   bash setup/drive_sync.sh finish # at the very end: copy EVERYTHING (except caches) to
+#                                   # Drive, then verify every file arrived intact. Only
+#                                   # after "all files verified" is it safe to delete the
+#                                   # workspace on this PC.
 #   bash setup/drive_sync.sh push-results
 #                                   # only what a run's results need (~0.3 GB per run
 #                                   # instead of ~3.5 GB): tables, figures, trained
@@ -35,8 +39,19 @@ case "${1:-}" in
   pull) rclone copy "${REMOTE}" "${MINDEYE_LORA_ROOT}" "${FLAGS[@]}" ;;
   push) rclone copy "${MINDEYE_LORA_ROOT}" "${REMOTE}" "${FLAGS[@]}" ;;
   push-results) rclone copy "${MINDEYE_LORA_ROOT}" "${REMOTE}" "${RESULTS[@]}" ;;
+  finish)
+    rclone copy "${MINDEYE_LORA_ROOT}" "${REMOTE}" "${FLAGS[@]}"
+    echo "→ verifying (compares every file's size and checksum with Drive)"
+    if rclone check "${MINDEYE_LORA_ROOT}" "${REMOTE}" --one-way --exclude "cache/**" \
+         --exclude "*.tmp" --exclude "*.tmp.npy" --exclude "*.tmp.npz"; then
+      echo "✔ all files verified on Google Drive (${REMOTE})."
+      echo "  It is now safe to delete the workspace on this PC: rm -rf \"${MINDEYE_LORA_ROOT}\""
+    else
+      echo "✗ some files differ or are missing on Drive (listed above): run finish again."
+      exit 1
+    fi ;;
   size) echo "this PC:"; rclone size "${MINDEYE_LORA_ROOT}" --exclude "cache/**"
         echo "Drive:";   rclone size "${REMOTE}" --exclude "cache/**" ;;
-  *) echo "usage: bash setup/drive_sync.sh pull|push|push-results|size"; exit 1 ;;
+  *) echo "usage: bash setup/drive_sync.sh pull|push|push-results|finish|size"; exit 1 ;;
 esac
 echo "✔ ${1} done"

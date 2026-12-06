@@ -311,8 +311,11 @@ test_zero_init_is_identity` checks this for LoRA; write the equivalent for your 
 
 ## 6. Running on your own hardware
 
-Nothing depends on Colab except the default paths. On a local PC with an NVIDIA GPU
-(Linux, or WSL2 on Windows), use `notebooks/MindEye2_category_local.ipynb`, or by hand:
+Nothing depends on Colab except the default paths. On a local PC with an NVIDIA GPU of
+at least ~12-16 GB (Linux, or WSL2 on Windows), use
+`notebooks/MindEye2_category_local.ipynb`. It computes everything from scratch, run 0
+(the session-1 baseline, `configs/session1_r16.yaml`) included, and never connects to
+Google Drive:
 
 ```bash
 # 1. PyTorch + torchvision with CUDA, from https://pytorch.org/get-started/locally/
@@ -321,20 +324,19 @@ export MINDEYE_LORA_ROOT=~/mindeye2_lora          # the workspace: fast local di
 export MINDEYE_LORA_CACHE=~/.cache/mindeye_lora   # model weights, 23 GB image file, pip
 # 3. packages (never touches torch)
 bash setup/local_setup.sh
-# 4. your existing Google Drive workspace -> here (rclone; `rclone config` once, remote "gdrive")
-bash setup/drive_sync.sh pull
-# 5. work as on Colab, e.g.
-python -m mindeye_lora.cli train --config configs/balanced_688.yaml --time_budget_min 100000
-# 6. results back to Google Drive (adds/updates, never deletes)
-bash setup/drive_sync.sh push
+# 4. run 0 first, then the others, e.g.
+python -m mindeye_lora.cli train --config configs/session1_r16.yaml --time_budget_min 100000
+# 5. at the end: one zip of every result, to upload from another computer
+python -m mindeye_lora.cli bundle
 ```
 
-The workspace lives on local disk because the training data is read randomly, one
-sample at a time, which is slow from any network or synced folder. Google Drive is the
-backup and the place to share results from: `drive_sync.sh` copies everything except the
-re-downloadable caches. `MINDEYE_LORA_CACHE` keeps those caches (and score-pool's 23 GB
-image file) out of the workspace altogether. No time budget is needed off Colab, hence
-`--time_budget_min 100000`; training still saves checkpoints and resumes.
+`bundle` packs the tables, figures, trained adapters, per-image scores, selections and
+reconstruction thumbnails (a few GB) and verifies the zip; the re-creatable bulk (data
+arrays, CLIP targets, predictions) stays on the PC. No time budget is needed off Colab,
+hence `--time_budget_min 100000`; training still saves checkpoints and resumes.
+`MINDEYE_LORA_CACHE` keeps model caches and score-pool's 23 GB image file out of the
+workspace. `setup/drive_sync.sh` (rclone) is there if you ever do want the PC to sync
+with Google Drive directly.
 
 On a machine with 24 GB or more, `configs/paper_scale.yaml` runs the same comparison at
 `hidden_dim=4096` (~2.1B parameters), where the memory and checkpoint-size differences

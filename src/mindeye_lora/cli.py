@@ -625,6 +625,18 @@ def cmd_runs(args):
     print(format_status(runs_status(ws, registered_runs(extra=args.extra_configs))))
 
 
+def cmd_bundle(args):
+    """Pack every run's results into one zip to move and upload elsewhere (see bundle.py)."""
+    ws = setup_environment(args.root, use_drive=not args.no_drive)
+    from .bundle import make_bundle
+    from .utils import human_bytes
+
+    out, n = make_bundle(ws.root, args.out)
+    print(f"✔ {n} files -> {out} ({human_bytes(out.stat().st_size)}), checked")
+    print("  Copy it to your own computer and upload it to Google Drive in the browser "
+          "(drive.google.com -> New -> File upload); unzip there if you like.")
+
+
 def cmd_check(args):
     """Check everything a stage needs before starting it (see checks.py)."""
     ws, cfg = _ws(args), _cfg(args)
@@ -1053,6 +1065,10 @@ def build_parser() -> argparse.ArgumentParser:
     ru = add("runs", help="every run and which of its stages are finished")
     ru.add_argument("--extra_configs", nargs="*", default=None)
     ru.set_defaults(func=cmd_runs)
+
+    bu = add("bundle", help="pack every run's results into one zip (to upload elsewhere)")
+    bu.add_argument("--out", default=None, help="zip path (default: next to the workspace)")
+    bu.set_defaults(func=cmd_bundle)
 
     ck = add("check", help="check everything a stage needs, before starting it")
     ck.add_argument("--stage", default=None,

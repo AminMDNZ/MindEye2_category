@@ -436,7 +436,7 @@ src/mindeye_lora/
   stats.py          bootstrap, paired tests, Holm, TOST, retention ratio
   report.py         figures + REPORT.md
   cli.py            stage orchestration
-configs/            smoke · main · paper_scale · category_animal(_repeats_g0/g1) · balanced_688 · active_hard/random_688 · betas_*_688 · animal_* (betas, hardest, mix75) · smoke_repeats
+configs/            smoke · main · session1_r16 · paper_scale · category_animal(_repeats_g0/g1) · balanced_688 · active_hard/random_688 · betas_*_688 · animal_* (betas, hardest, mix75) · smoke_repeats
 tests/              test_lora.py · test_stats.py · test_retrieval.py · test_trials.py · test_categories.py · test_trainsets.py · test_compare_category.py · test_env.py · test_checks.py
 docs/               GUIDE.md · EXPERIMENT_DESIGN.md · RESULTS.md · figures/
 ```
