@@ -31,7 +31,8 @@ if [[ "${ROOT}" == /content/drive/* ]] && ! mountpoint -q /content/drive; then
   exit 1
 fi
 
-export PIP_CACHE_DIR="${ROOT}/cache/pip"
+# On a local PC (works there too): MINDEYE_LORA_CACHE keeps the wheel cache off Drive.
+export PIP_CACHE_DIR="${MINDEYE_LORA_CACHE:-${ROOT}/cache}/pip"
 mkdir -p "${PIP_CACHE_DIR}"
 
 echo "→ pip cache: ${PIP_CACHE_DIR}"

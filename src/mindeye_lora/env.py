@@ -168,6 +168,15 @@ def setup_environment(
         paths[key] = p
 
     os.environ["MINDEYE_LORA_ROOT"] = str(root)
+    # MINDEYE_LORA_CACHE: put the big, re-downloadable caches (model weights, pip wheels,
+    # the 23 GB image file for score-pool) on fast local disk instead of in the workspace.
+    # For a local PC whose workspace is a synced Google Drive folder: nothing large and
+    # re-creatable gets uploaded to Drive.
+    if os.environ.get("MINDEYE_LORA_CACHE"):
+        cache = Path(os.environ["MINDEYE_LORA_CACHE"])
+        for key in ("cache_hf", "cache_torch", "cache_pip", "cache_misc"):
+            paths[key] = cache / SUBDIRS[key].split("/", 1)[1]
+            paths[key].mkdir(parents=True, exist_ok=True)
     # HuggingFace
     os.environ["HF_HOME"] = str(paths["cache_hf"])
     os.environ["HUGGINGFACE_HUB_CACHE"] = str(paths["cache_hf"] / "hub")

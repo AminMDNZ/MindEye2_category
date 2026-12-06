@@ -1,0 +1,279 @@
+"""Writes the category-experiment notebooks (Colab and local PC).
+
+    python setup/make_category_notebook.py
+"""
+import json
+import sys
+
+LOCAL = "--local" in sys.argv
+cells = []
+def md(t): cells.append({"cell_type": "markdown", "metadata": {}, "source": t.strip("\n").splitlines(True)})
+def code(t): cells.append({"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": t.strip("\n").splitlines(True)})
+
+md("""
+# MindEye2 · which training data helps fine-tuning? (subject 1, LoRA r16)
+
+Every run fine-tunes the same pretrained MindEye2 with the same LoRA (rank 16, lr 1e-3,
+150 epochs) on ~690 trials. **Only the choice of training trials differs.** All runs are
+tested on the same 1,000 test images.
+
+**How to use this notebook**
+
+1. """ + ("Local PC: set the 3 paths in the first cell once." if LOCAL else "Runtime → Change runtime type → **T4 GPU**.") + """
+2. Every session: run **section 0** (Setup).
+3. Section 1 shows what is finished. Section 3 runs one experiment: set `RUN`, then run
+   its cells top to bottom. Every stage resumes where it stopped and skips what is done.
+4. At the end of every session: run the **last cell** (""" + ("copies the new results to Google Drive" if LOCAL else "makes sure everything reached Drive") + """).
+
+""" + ("Everything is saved in your local workspace and copied to Google Drive (`My Drive/mindeye2_lora`) with rclone." if LOCAL else "Everything is saved in `MyDrive/mindeye2_lora`.") + """ Stages check their inputs before starting
+and stop with a clear message instead of failing after a long run.
+""")
+
+md("## 0 · Setup (every session)")
+if LOCAL:
+    code("""
+import os
+# --- set these once ---------------------------------------------------------------
+os.environ["MINDEYE_LORA_ROOT"] = os.path.expanduser("~/mindeye2_lora")         # workspace, fast local disk
+os.environ["MINDEYE_LORA_CACHE"] = os.path.expanduser("~/.cache/mindeye_lora")  # model weights, big downloads
+os.environ["DRIVE_REMOTE"] = "gdrive:mindeye2_lora"   # rclone remote + folder on Google Drive
+REPO = os.path.expanduser("~/MindEye2_category")
+# ------------------------------------------------------------------------------------
+W = os.environ["MINDEYE_LORA_ROOT"]
+if not os.path.isdir(f"{REPO}/.git"):
+    !git clone https://github.com/AminMDNZ/MindEye2_category.git {REPO}
+%cd {REPO}
+!git pull
+""")
+    code("""
+# once per machine (and after updates to the setup): packages; PyTorch with CUDA first
+!bash setup/local_setup.sh
+""")
+    code("""
+# copy your Google Drive workspace here (first time: everything, ~tens of GB; later:
+# only what changed). Needs rclone set up once: `rclone config`, remote "gdrive".
+!bash setup/drive_sync.sh pull
+""")
+else:
+    code("""
+from google.colab import drive
+drive.mount('/content/drive')
+""")
+    code("""
+import os
+REPO = "/content/MindEye2_category"
+W = os.environ.get("MINDEYE_LORA_ROOT", "/content/drive/MyDrive/mindeye2_lora")
+if not os.path.isdir(f"{REPO}/.git"):
+    !git clone https://github.com/AminMDNZ/MindEye2_category.git {REPO}
+%cd {REPO}
+!git pull
+!bash setup/colab_setup.sh
+""")
+code("""
+# optional: the code's own tests (~1 min, expect "passed", no "failed")
+!pytest tests/ -q
+""")
+
+md("""
+## 1 · The runs and what is finished
+
+| # | run | training data (~690 trials, LoRA r16) | compared with |
+|---|---|---|---|
+| 0 | session 1 | the 688 trials of session 1 (536 mixed images) — the standard fine-tuning | — |
+| 1 | animal 700×1 | 700 different animal-only images, first viewing, all 40 sessions | 0 |
+| 2 | animal g0 229×3 | 229 of those animals, all 3 betas each | 1 |
+| 3 | animal g1 229×3 | 229 *other* animals, all 3 betas each | 1, 2 |
+| 4 | balanced | 688 images, ~57 from each of the 12 categories | 0, 6 |
+| 5 | active hardest | 688 images the session-1 model decodes worst | 6 |
+| 6 | active random | 688 random images (the control for 4, 5, 7-9) | 0 |
+| 7 | betas reliable | the cleanest beta of the most reliable images | 6 |
+| 8 | betas diverse | betas spread over the whole response space ("cover most") | 6 |
+| 9 | betas rel+div | diverse among the more reliable half | 6 |
+| 10 | animal reliable | 7, animal-only images | 1 |
+| 11 | animal diverse | 8, animal-only images | 1 |
+| 12 | animal rel+div | 9, animal-only images | 1 |
+| 13 | animal hardest | 5, animal-only images | 1 |
+| 14 | animal 3/4 mix | 525 animal-only + 175 from the other 11 categories | 1 |
+
+`next` = the next stage to run for that run (`done` = finished).
+""")
+code("!python -m mindeye_lora.cli runs")
+
+md("""
+## 2 · Smoke test of all runs (~1¼ h, once, before the long runs)
+
+1. `score-betas`: the real one (~10-20 min); every betas run (7-12) reuses it.
+2. `score-pool` on 600 images: quick test of the GPU scoring.
+3. `smoke-select`: builds the training set of **every** run (1-14) with 24 images from the
+   real data and checks it. Must end with **`14/14 OK`**. Writes nothing.
+4. One tiny run end to end (24 chosen animal betas, 3 epochs), reconstruction + all 8
+   image metrics (CLIP included) on 2+2 images, and the all-runs table on them.
+5. Clean-up of the smoke files.
+""")
+code("!python -m mindeye_lora.cli score-betas --config configs/smoke_betas.yaml")
+code("!python -m mindeye_lora.cli score-pool --config configs/active_hard_688.yaml --max_images 600")
+code("!python -m mindeye_lora.cli smoke-select")
+code("""
+S = "--config configs/smoke_betas.yaml"
+!python -m mindeye_lora.cli assets $S
+!python -m mindeye_lora.cli precompute $S
+!python -m mindeye_lora.cli train $S
+!python -m mindeye_lora.cli predict $S --prior_timesteps 2
+!python -m mindeye_lora.cli evaluate $S
+!python -m mindeye_lora.cli compare-category $S --baseline_tag cat-animal-only-700-first-s0
+""")
+code("""
+!python -m mindeye_lora.cli recon-sets $S --n_animal 2 --n_variety 2
+!python -m mindeye_lora.cli recon-sets --config configs/main.yaml --n_animal 2 --n_variety 2
+!python -m mindeye_lora.cli compare-all --n_animal 2 --n_variety 2 --extra_configs smoke_betas
+from IPython.display import Image, display
+display(Image(f"{W}/results/all_runs/variety-test-n2.png"))
+""")
+code("""
+# clean-up: deletes only the smoke tests' files (prints each one)
+import glob, json, os, shutil
+for T in ["bt-reldiv-24-s0-inanimalonly", "cat-animal-only-24-all-s0-of700g0"]:
+    gone = (glob.glob(f"{W}/data/*{T}*") + glob.glob(f"{W}/runs/*{T}*") + glob.glob(f"{W}/results/{T}")
+            + glob.glob(f"/content/mindeye_cache/data/*{T}*"))
+    for p in gone:
+        print("delete", p)
+        shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+    m = f"{W}/MANIFEST.json"
+    if os.path.exists(m):
+        d = json.load(open(m))
+        d["stages"] = {k: v for k, v in d.get("stages", {}).items() if T not in k}
+        json.dump(d, open(m, "w"), indent=2)
+for p in (glob.glob(f"{W}/runs/*/*-n2.*") + glob.glob(f"{W}/results/all_runs/*-n2.png")
+          + glob.glob(f"{W}/results/all_runs/compare_all_a2_v2.json")):
+    print("delete", p)
+    os.remove(p)
+print("done (the beta scores and the 600-image pool scores are kept)")
+""")
+
+md("""
+## 3 · Run one experiment
+
+Set `RUN` to the run's number (1-14) and run the cells below in order. Each cell skips
+what is already done, so after a disconnect: section 0, this first cell, then continue.
+
+* **train** takes ~2.5 h and stops cleanly at its time budget; if its last line does not
+  say the run is done, run the train cell again (it resumes).
+* **prepare** is only needed by runs 5 and 13 (`score-pool`, GPU ~45-60 min) and 7-12
+  (`score-betas`, ~10-20 min); both are done once and shared.
+""")
+code("""
+RUN = 3          # <- the run to work on
+
+PLAN = {   # run: (config, what to compare it with besides session 1)
+    1: ("category_animal", []),
+    2: ("category_animal_repeats_g0", ["cat-animal-only-700-first-s0"]),
+    3: ("category_animal_repeats_g1", ["cat-animal-only-700-first-s0", "cat-animal-only-229-all-s0-of700g0"]),
+    4: ("balanced_688", ["al-random-688-first-1sess-s0"]),
+    5: ("active_hard_688", ["al-random-688-first-1sess-s0"]),
+    6: ("active_random_688", []),
+    7: ("betas_reliable_688", ["al-random-688-first-1sess-s0"]),
+    8: ("betas_diverse_688", ["al-random-688-first-1sess-s0"]),
+    9: ("betas_reldiv_688", ["al-random-688-first-1sess-s0"]),
+    10: ("animal_betas_reliable_700", ["cat-animal-only-700-first-s0"]),
+    11: ("animal_betas_diverse_700", ["cat-animal-only-700-first-s0"]),
+    12: ("animal_betas_reldiv_700", ["cat-animal-only-700-first-s0"]),
+    13: ("animal_hardest_700", ["cat-animal-only-700-first-s0"]),
+    14: ("animal_mix75_700", ["cat-animal-only-700-first-s0"]),
+}
+PREP = {5: "score-pool", 13: "score-pool", **{r: "score-betas" for r in range(7, 13)}}
+CONFIG, CONTROLS = PLAN[RUN]
+X = f"--config configs/{CONFIG}.yaml"
+print(f"run {RUN}: {CONFIG}  ->  {X}")
+!python -m mindeye_lora.cli check $X
+""")
+code("""
+# prepare (only runs 5, 7-13; done once, shared)
+if RUN in PREP:
+    STEP = PREP[RUN]
+    !python -m mindeye_lora.cli $STEP $X
+else:
+    print("nothing to prepare for this run")
+""")
+code("""
+!python -m mindeye_lora.cli assets $X
+!python -m mindeye_lora.cli precompute $X
+""")
+if LOCAL:
+    code("!python -m mindeye_lora.cli train $X --time_budget_min 100000    # no session limit here")
+else:
+    code("!python -m mindeye_lora.cli train $X    # ~2.5 h; run again if it stops at the time budget")
+code("""
+!python -m mindeye_lora.cli predict $X       # ~15-20 min
+!python -m mindeye_lora.cli evaluate $X
+""")
+code("""
+# compare with session 1, then with its control(s)
+!python -m mindeye_lora.cli compare-category $X
+for ctrl in CONTROLS:
+    !python -m mindeye_lora.cli compare-category $X --baseline_tag {ctrl}
+""")
+code("""
+# reconstruct the animal + variety image sets, all 8 image metrics incl. CLIP (~25 min)
+!python -m mindeye_lora.cli recon-sets $X
+""")
+
+md("""
+## 4 · All runs in one table
+
+Every finished run against session 1: retrieval on the animal / other / all test images
+and the 8 image metrics on the animal and variety sets (`*` = p < 0.05), plus one figure
+per image set with every run's reconstructions. Runs 0-2 were finished before
+`recon-sets` existed: the first cell adds their reconstructions (GPU, ~15-25 min each,
+once).
+""")
+code("""
+for c in ["main", "category_animal", "category_animal_repeats_g0"]:
+    !python -m mindeye_lora.cli recon-sets --config configs/{c}.yaml
+""")
+code("""
+!python -m mindeye_lora.cli compare-all
+from IPython.display import Image, display
+for s in ["variety-test-n24", "animal-only-test-n24"]:
+    f = f"{W}/results/all_runs/{s}.png"
+    if os.path.exists(f):
+        display(Image(f))
+""")
+
+md("""
+## 5 · Optional extras
+
+* All 179 animal test images reconstructed for one run vs session 1 (~1.5 h per run):
+  `recon-category $X --skip_clip_metric` (drop the flag to include CLIP).
+* The category table of all training images: `categories --config configs/category_animal.yaml`.
+""")
+code("# !python -m mindeye_lora.cli recon-category $X")
+
+if LOCAL:
+    md("""
+## End of every session: copy the new results to Google Drive
+
+Adds and updates files on Drive, never deletes anything. Caches are skipped.
+""")
+    code("!bash setup/drive_sync.sh push")
+else:
+    md("""
+## End of every session: make sure everything reached Drive
+
+Drive saves in the background; if the runtime stops first, big files (predictions,
+reconstructions) are cut short. This waits for every upload, then disconnects Drive.
+""")
+    code("""
+from google.colab import drive
+drive.flush_and_unmount()
+print("Drive upload finished")
+""")
+
+meta = {"kernelspec": {"name": "python3", "display_name": "Python 3"},
+        "language_info": {"name": "python"}}
+if not LOCAL:
+    meta.update({"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"}})
+nb = {"cells": cells, "metadata": meta, "nbformat": 4, "nbformat_minor": 0}
+out = ("notebooks/MindEye2_category_local.ipynb" if LOCAL
+       else "notebooks/MindEye2_category_Colab.ipynb")
+open(out, "w").write(json.dumps(nb, indent=1, ensure_ascii=True) + "\n")
+print(out, len(cells), "cells")

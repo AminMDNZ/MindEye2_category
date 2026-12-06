@@ -129,8 +129,15 @@ def scores_for(ws, subj: int, scorer: str, candidates: np.ndarray) -> dict:
 # scoring (GPU)
 # --------------------------------------------------------------------------------------
 def _local_dir(ws) -> Path:
+    """Where the full betas (2 GB) and image (23 GB) files go: never Google Drive.
+    MINDEYE_LORA_CACHE if set (local PC), Colab's local disk on Colab, else the
+    workspace's assets folder (a local workspace)."""
+    import os
+
     from .env import in_colab
 
+    if os.environ.get("MINDEYE_LORA_CACHE"):
+        return Path(os.environ["MINDEYE_LORA_CACHE"]) / "hf_files"
     return Path("/content/mindeye_cache/hf") if in_colab() else Path(ws["assets"])
 
 

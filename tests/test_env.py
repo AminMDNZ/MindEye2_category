@@ -56,3 +56,20 @@ def test_default_root_ignores_a_stub_mydrive(colab, monkeypatch, tmp_path):
 def test_no_drive_skips_the_check(tmp_path, colab):
     ws = env.setup_environment(tmp_path / "ws", use_drive=False, min_free_gb=0)
     assert ws.root == tmp_path / "ws"
+
+
+def test_cache_dir_can_live_outside_the_workspace(tmp_path, monkeypatch):
+    from mindeye_lora import env as E
+
+    for k in ("MINDEYE_LORA_ROOT", "HF_HOME", "HUGGINGFACE_HUB_CACHE", "HF_DATASETS_CACHE",
+              "TORCH_HOME", "XDG_CACHE_HOME", "PIP_CACHE_DIR"):
+        monkeypatch.delenv(k, raising=False)       # restored after the test
+    monkeypatch.setenv("MINDEYE_LORA_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(E, "in_colab", lambda: False)
+    ws = E.setup_environment(tmp_path / "ws", use_drive=False)
+    assert str(ws["cache_hf"]).startswith(str(tmp_path / "cache"))
+    import os
+    assert os.environ["HF_HOME"].startswith(str(tmp_path / "cache"))
+    assert ws["data"] == tmp_path / "ws" / "data"
+    from mindeye_lora.active import _local_dir
+    assert _local_dir(ws) == tmp_path / "cache" / "hf_files"
