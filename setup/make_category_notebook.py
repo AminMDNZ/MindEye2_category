@@ -19,7 +19,7 @@ tested on the same 1,000 test images.
 
 **How to use this notebook**
 
-1. """ + ("Local PC: set the 3 paths in the first cell once." if LOCAL else "Runtime → Change runtime type → **T4 GPU**.") + """
+1. """ + ("Local PC: set the 3 paths in the first cell once." if LOCAL else "Runtime → Change runtime type → **L4 GPU** (Colab Pro: about 2x a T4's speed for 1.4x the units per hour, so the cheapest per run; A100 is fastest but ~4.5x the units). A T4 works too.") + """
 2. Every session: run **section 0** (Setup).
 3. Section 1 shows what is finished. Section 3 runs one experiment: set `RUN`, then run
    its cells top to bottom. Every stage resumes where it stopped and skips what is done.
@@ -63,6 +63,15 @@ if not os.path.isdir(f"{REPO}/.git"):
 !git pull
 !bash setup/colab_setup.sh
 """)
+    code("""
+# which GPU did Colab give you, and how long may training run in one go
+import torch, psutil
+g = torch.cuda.get_device_properties(0) if torch.cuda.is_available() else None
+print(f"GPU: {g.name}, {g.total_memory / 1e9:.1f} GB" if g else "NO GPU: Runtime -> Change runtime type")
+print(f"RAM: {psutil.virtual_memory().total / 1e9:.1f} GB")
+BUDGET = 600   # minutes of training per call: Colab Pro sessions last long enough. Free tier: 150
+# the units per hour are shown in Colab's Resources panel (top right: RAM / Disk -> resources)
+""")
 code("""
 # optional: the code's own tests (~1 min, expect "passed", no "failed")
 !pytest tests/ -q
@@ -93,10 +102,30 @@ md("""
 """)
 code("!python -m mindeye_lora.cli runs")
 
-md("""
-## 2 · Smoke test of all runs (~1¼ h, once, before the long runs)
+if not LOCAL:
+    md("""
+## 2 · Checks before the long runs (once)
 
-1. `score-betas`: the real one (~10-20 min); every betas run (7-12) reuses it.
+Most of the smoke test already passed (5 Dec): beta scores, a tiny run end to end,
+decoding + all 8 image metrics, the all-runs table. Three checks are left:
+
+1. `score-pool` on 600 images: the GPU scoring of runs 5 and 13 (~10 min).
+2. `smoke-select`: builds the training set of **every** run (1-14) with 24 images and
+   checks it. Must end with **`14/14 OK`** (~2 min, writes nothing).
+3. The CLIP metric on all **179** reconstructions of run 1: the case that ran out of RAM
+   before, now fixed. Must print a table **with a `clip` row** (~10 min).
+""")
+    code("!python -m mindeye_lora.cli score-pool --config configs/active_hard_688.yaml --max_images 600")
+    code("!python -m mindeye_lora.cli smoke-select")
+    code("!python -m mindeye_lora.cli recon-category --config configs/category_animal.yaml")
+    md("""
+### Full smoke test (already passed; rerun only after a big code change)
+""")
+else:
+    md("""
+## 2 · Smoke test of all runs (~1¼ h, once, after run 0 and before the long runs)
+
+1. `score-betas`: the real one (~1 min); every betas run (7-12) reuses it.
 2. `score-pool` on 600 images: quick test of the GPU scoring.
 3. `smoke-select`: builds the training set of **every** run (1-14) with 24 images from the
    real data and checks it. Must end with **`14/14 OK`**. Writes nothing.
@@ -150,8 +179,9 @@ md("""
 Set `RUN` to the run's number (""" + ("0-14; start with 0, the baseline" if LOCAL else "1-14") + """) and run the cells below in order. Each cell skips
 what is already done, so after a disconnect: section 0, this first cell, then continue.
 
-* **train** takes ~2.5 h and stops cleanly at its time budget; if its last line does not
-  say the run is done, run the train cell again (it resumes).
+* **train** takes ~2.5 h on a T4 (~1.2 h on an L4) and stops cleanly at its time budget
+  (`BUDGET`, set in section 0); if its last line does not say the run is done, run the
+  train cell again (it resumes).
 * **prepare** is only needed by runs 5 and 13 (`score-pool`, GPU ~45-60 min) and 7-12
   (`score-betas`, ~10-20 min); both are done once and shared.
 """)
@@ -196,7 +226,7 @@ code("""
 if LOCAL:
     code("!python -m mindeye_lora.cli train $X --time_budget_min 100000    # no session limit here")
 else:
-    code("!python -m mindeye_lora.cli train $X    # ~2.5 h; run again if it stops at the time budget")
+    code("!python -m mindeye_lora.cli train $X --time_budget_min $BUDGET    # L4 ~1.2 h, T4 ~2.5 h")
 code("""
 !python -m mindeye_lora.cli predict $X       # ~15-20 min
 !python -m mindeye_lora.cli evaluate $X
@@ -213,6 +243,57 @@ else:
 code("""
 # reconstruct the animal + variety image sets, all 8 image metrics incl. CLIP (~25 min)
 !python -m mindeye_lora.cli recon-sets $X
+""")
+
+if not LOCAL:
+    md("""
+## 3b · Several runs in a row (Colab Pro)
+
+Runs every stage of each run in `QUEUE`, one run after another, in this one cell: prepare
+→ assets → precompute → train → predict → evaluate → compare → reconstructions. Finished
+stages are skipped, so it is safe to start again after a disconnect. It stops at the
+first error, says which run and stage, and leaves everything before it saved.
+
+Keep the browser tab open (Colab Pro has no background execution). ~1.6 h per run on an
+L4, ~3.3 h on a T4. Run the Drive-flush cell (end of the notebook) when it is done.
+""")
+    code("""
+QUEUE = [3, 6, 14, 10]          # <- runs to do, in order
+
+import os, subprocess, sys, time
+assert "PLAN" in globals() and "BUDGET" in globals(), (
+    "run section 0 and the first cell of section 3 first (they define BUDGET and PLAN)")
+os.environ["TQDM_MININTERVAL"] = "30"     # progress bars: one line per 30 s, not hundreds
+
+def stage(*args):
+    cmd = [sys.executable, "-m", "mindeye_lora.cli", *args]
+    print(f"\\n$ {' '.join(cmd[2:])}", flush=True)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in p.stdout:
+        print(line, end="", flush=True)
+    if p.wait() != 0:
+        raise SystemExit(f"stopped: `{' '.join(args[:3])}` failed (exit {p.returncode}); "
+                         "everything before it is saved. Fix, then run this cell again.")
+
+t0 = time.time()
+for run in QUEUE:
+    cfg, controls = PLAN[run]
+    C = ["--config", f"configs/{cfg}.yaml"]
+    print(f"\\n{'=' * 70}\\nRUN {run}: {cfg}   ({(time.time() - t0) / 3600:.1f} h so far)\\n{'=' * 70}")
+    if run in PREP:
+        stage(PREP[run], *C)
+    for st in ("assets", "precompute"):
+        stage(st, *C)
+    stage("train", *C, "--time_budget_min", str(BUDGET))
+    stage("train", *C, "--time_budget_min", str(BUDGET))   # finishes the rest if it paused
+    for st in ("predict", "evaluate"):
+        stage(st, *C)
+    if run != 0:
+        stage("compare-category", *C)
+        for ctrl in controls:
+            stage("compare-category", *C, "--baseline_tag", ctrl)
+    stage("recon-sets", *C)
+print(f"\\nall done: {QUEUE} in {(time.time() - t0) / 3600:.1f} h")
 """)
 
 md("""
