@@ -339,3 +339,30 @@ def test_run0_config_is_mains_r16_arm():
     assert s1.pop("arms") == r16 and s1["seeds"] == [0]
     main["seeds"] = [0]
     assert s1 == main
+
+
+def test_reldiv_lowers_the_cut_when_the_pool_is_small():
+    # The animal case: 969 images for 700 -> the median keeps ~682 images, too few.
+    rng = np.random.default_rng(7)
+    n_img, n = 969, 700
+    s = {"image_ids": np.arange(n_img) + 100,
+         "global_trials": np.arange(n_img * 3).reshape(n_img, 3),
+         "reliability": rng.uniform(0, 1, (n_img, 3)).astype(np.float32),
+         "features": rng.standard_normal((n_img, 3, 8)).astype(np.float32)}
+    # make many images' betas all fall below the median
+    s["reliability"][:300] *= 0.3
+    allowed = np.ones(n_img, dtype=bool)
+    med = float(np.median(s["reliability"]))
+    assert (s["reliability"].max(1) >= med).sum() < n          # the old cut would fail
+    thr, relaxed = B.reldiv_threshold(s["reliability"], allowed, n)
+    assert relaxed and thr < med
+    ids, gtr, info = B.select_betas(s, "reldiv", allowed, n)
+    assert len(np.unique(ids)) == n and info["reldiv_threshold_relaxed"]
+    flat = s["reliability"].ravel()
+    assert all(flat[g] >= thr for g in gtr)
+
+
+def test_reldiv_keeps_the_median_when_the_pool_is_large():
+    s = fake_scores()
+    thr, relaxed = B.reldiv_threshold(s["reliability"], np.ones(40, dtype=bool), 6)
+    assert not relaxed and thr == pytest.approx(float(np.median(s["reliability"])))

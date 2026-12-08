@@ -29,8 +29,11 @@ EXPERIMENT_CONFIGS = (
 )
 
 
-def shrink(spec, n: int):
-    """The same spec with `n` images (a repeats group keeps its parent's 700)."""
+def shrink(spec, n: int | None):
+    """The same spec with `n` images (a repeats group keeps its parent's 700).
+    n=None keeps the real size (`smoke-select --full`)."""
+    if n is None:
+        return spec
     return dataclasses.replace(spec, n_images=int(n))
 
 
@@ -115,6 +118,12 @@ def smoke_select(ws, config_paths, n: int = 24, pool_scores: dict | None = None,
         scores = (beta_scores if spec.kind == "betas"
                   else pool_scores if spec.kind == "active" and spec.strategy == "hardest"
                   else None)
+        if (n is None and spec.kind == "active" and spec.strategy == "hardest"
+                and (scores is None or not scores.get("complete", False))):
+            # full size needs the full score-pool; the queue computes it first
+            results.append((name, spec.tag, [], "skipped: needs the full score-pool "
+                                                 "(computed by this run's prepare step)"))
+            continue
         if spec.kind == "active" and spec.strategy == "hardest" and scores is not None:
             # a quick-test score file covers only some images: choose among those
             keep = np.isin(pool.image_ids, scores["image_ids"])
@@ -153,7 +162,7 @@ def _subpool(pool, keep_ids: np.ndarray):
 
 
 def format_smoke(results) -> str:
-    lines = ["selection smoke test (n images per config, nothing written):", ""]
+    lines = ["selection smoke test (nothing written):", ""]
     for name, tag, problems, summary in results:
         lines.append(f"  {'OK  ' if not problems else 'FAIL'}  {name:28s} {tag}")
         if summary:

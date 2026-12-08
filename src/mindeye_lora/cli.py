@@ -577,12 +577,13 @@ def cmd_smoke_select(args):
     names = args.configs or list(EXPERIMENT_CONFIGS)
     paths = [n if n.endswith(".yaml") else f"configs/{n}.yaml" for n in names]
     pool_scores = load_scores(scores_path(ws, 1, "1sess"))
-    if pool_scores is None or not pool_scores["complete"]:
+    if (pool_scores is None or not pool_scores["complete"]) and not args.full:
         pool_scores = load_scores(scores_path(ws, 1, "1sess", args.pool_scores_n))
         if pool_scores is not None:
             print(f"(active 'hardest' configs use the {args.pool_scores_n}-image quick-test "
                   f"scores)\n")
-    results = smoke_select(ws, paths, n=args.n, pool_scores=pool_scores)
+    results = smoke_select(ws, paths, n=None if args.full else args.n,
+                           pool_scores=pool_scores)
     print(format_smoke(results))
     if any(p for _, _, p, _ in results):
         raise SystemExit(1)
@@ -1039,6 +1040,9 @@ def build_parser() -> argparse.ArgumentParser:
     ss.add_argument("--configs", nargs="*", default=None,
                     help="config names or paths (default: all experiments)")
     ss.add_argument("--n", type=int, default=24, help="images per training set")
+    ss.add_argument("--full", action="store_true",
+                    help="build each training set at its real size (still CPU, ~1-2 min; "
+                         "catches problems that only appear at full size)")
     ss.add_argument("--pool_scores_n", type=int, default=600,
                     help="use the score-pool quick test of this size if the full scores "
                          "are not there yet")

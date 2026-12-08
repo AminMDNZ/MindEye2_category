@@ -114,10 +114,14 @@ decoding + all 8 image metrics, the all-runs table. Three checks are left:
    checks it. Must end with **`14/14 OK`** (~2 min, writes nothing).
 3. The CLIP metric on all **179** reconstructions of run 1: the case that ran out of RAM
    before, now fixed. Must print a table **with a `clip` row** (~10 min).
+4. `smoke-select --full`: the same, at each run's **real** size (CPU, ~2 min). Catches
+   a pool too small for its run, which 24 images cannot show. Runs 5 and 13 say
+   "skipped" until the full score-pool exists. Must end with no FAILED.
 """)
     code("!python -m mindeye_lora.cli score-pool --config configs/active_hard_688.yaml --max_images 600")
     code("!python -m mindeye_lora.cli smoke-select")
     code("!python -m mindeye_lora.cli recon-category --config configs/category_animal.yaml")
+    code("!python -m mindeye_lora.cli smoke-select --full")
     md("""
 ### Full smoke test (already passed; rerun only after a big code change)
 """)
@@ -128,7 +132,9 @@ else:
 1. `score-betas`: the real one (~1 min); every betas run (7-12) reuses it.
 2. `score-pool` on 600 images: quick test of the GPU scoring.
 3. `smoke-select`: builds the training set of **every** run (1-14) with 24 images from the
-   real data and checks it. Must end with **`14/14 OK`**. Writes nothing.
+   real data and checks it. Must end with **`14/14 OK`**. Writes nothing. Then
+   `smoke-select --full` does it at each run's real size (no FAILED; runs 5 and 13 say
+   "skipped" until the full score-pool exists).
 4. One tiny run end to end (24 chosen animal betas, 3 epochs), reconstruction + all 8
    image metrics (CLIP included) on 2+2 images, and the all-runs table on them.
 5. Clean-up of the smoke files.
@@ -136,6 +142,7 @@ else:
 code("!python -m mindeye_lora.cli score-betas --config configs/smoke_betas.yaml")
 code("!python -m mindeye_lora.cli score-pool --config configs/active_hard_688.yaml --max_images 600")
 code("!python -m mindeye_lora.cli smoke-select")
+code("!python -m mindeye_lora.cli smoke-select --full")
 code("""
 S = "--config configs/smoke_betas.yaml"
 !python -m mindeye_lora.cli assets $S

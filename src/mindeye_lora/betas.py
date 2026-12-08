@@ -190,6 +190,18 @@ def select_diverse(features: np.ndarray, allowed: np.ndarray, n: int,
     return np.array(out_rows, dtype=np.int64), np.array(out_views, dtype=np.int64)
 
 
+def reldiv_threshold(rel: np.ndarray, allowed_images: np.ndarray, n: int) -> tuple[float, bool]:
+    """Reliability cut for 'reldiv': the median of the pool's betas, lowered only as far
+    as needed for at least n images to keep a beta (a small pool, e.g. 969 animal images
+    for 700, would otherwise leave too few). -> (threshold, lowered?)."""
+    rel = np.asarray(rel)
+    med = float(np.median(rel[allowed_images]))
+    best = np.sort(rel[allowed_images].max(1))[::-1]      # each image's best beta
+    if int((best >= med).sum()) >= n:
+        return med, False
+    return float(best[int(n) - 1]), True
+
+
 def select_betas(scores: dict, strategy: str, allowed_images: np.ndarray, n: int,
                  seed: int = 0) -> tuple[np.ndarray, np.ndarray, dict]:
     """-> (coco ids, global trial of the chosen beta of each, info)."""
@@ -203,8 +215,10 @@ def select_betas(scores: dict, strategy: str, allowed_images: np.ndarray, n: int
         rows, views = select_reliable(rel, allowed_images, n)
     else:
         allowed = np.repeat(allowed_images[:, None], rel.shape[1], 1)
+        threshold = None
         if strategy == "reldiv":
-            allowed &= rel >= np.median(rel[allowed_images])
+            threshold, relaxed = reldiv_threshold(rel, allowed_images, n)
+            allowed &= rel >= threshold
         rows, views = select_diverse(scores["features"], allowed, n, seed)
     ids = scores["image_ids"][rows].astype(np.int64)
     gtr = scores["global_trials"][rows, views].astype(np.int64)
@@ -212,5 +226,11 @@ def select_betas(scores: dict, strategy: str, allowed_images: np.ndarray, n: int
     info = {"beta_reliability_selected_median": float(np.median(chosen_rel)),
             "beta_reliability_pool_median": float(np.median(rel[allowed_images])),
             "views_chosen": {int(v) + 1: int((views == v).sum()) for v in range(rel.shape[1])}}
+    if strategy == "reldiv":
+        info["reldiv_threshold"] = float(threshold)
+        info["reldiv_threshold_relaxed"] = bool(relaxed)
+        if relaxed:
+            log.info("reldiv: the median reliability leaves fewer than %d images; threshold "
+                     "lowered to %.4f so exactly enough images keep a beta", n, threshold)
     order = np.argsort(ids)
     return ids[order], gtr[order], info

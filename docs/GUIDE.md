@@ -237,7 +237,12 @@ the image's other two betas) and 256 principal-component scores
 images whose best beta is most reliable), `diverse` (k-means into n groups; the beta
 nearest each centre, which covers the space without favouring noisy outliers the way
 farthest-point selection does), `reldiv` (diverse among betas at or above the median
-reliability). `within_category: true` restricts the pool to one category; the same flag
+reliability; in a small pool the cut is lowered just enough that n images keep a beta:
+the 969 animal images for 700 leave only 682 at the median, so `animal_betas_reldiv_700`
+uses the 700 images with the most reliable best beta, the same images as
+`animal_betas_reliable_700`, and differs from it only in which beta of each is used).
+`smoke-select --full` builds every training set at its real size to catch such cases.
+`within_category: true` restricts the pool to one category; the same flag
 works for `kind: active` (`animal_hardest_700`).
 
 **Mixed (`kind: mixed`, `configs/animal_mix75_700.yaml`).** `fraction` of the images from
